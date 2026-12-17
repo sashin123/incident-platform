@@ -1,0 +1,9 @@
+target/
+.idea/
+*.iml
+.DS_Store
+.claude/
+.env
+CLAUDE.md
+HELP.md
+Incident Platform Design Doc v1.md
