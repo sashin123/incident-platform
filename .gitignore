@@ -4,6 +4,6 @@ target/
 .DS_Store
 .claude/
 .env
-CLAUDE.md
+AGENTS.md
 HELP.md
 Incident Platform Design Doc v1.md
