@@ -1,0 +1,109 @@
+# Incident Platform
+
+A Java 21 / Spring Boot 4.2 / PostgreSQL 18 service that ingests infrastructure alerts, deduplicates and groups related ones, routes them, and creates or updates ServiceNow Incidents via the Table API.
+
+> **Status:** In progress — M0–M3 complete, M4 underway (**122 passing tests**). Live ServiceNow developer instance (PDI) checks are deferred until PDIs reopen after the holidays; HTTP integration is verified locally with WireMock and PostgreSQL 18.
+
+## Pipeline
+
+`alert → intake → dedupe → group → route → ServiceNow → problem → knowledge`
+
+| Stage | Status | Summary |
+| --- | --- | --- |
+| **Intake** (`intake/`, `alert/`) | Built & tested | `POST /api/alerts` persists alerts and returns `202 Accepted`; invalid payloads return `400` `application/problem+json` with field errors |
+| **Dedupe** (`dedupe/`) | Built & tested | Pure-Java `DedupeService` (`CREATE_NEW` / `DUPLICATE` / `REOPEN`), `IncidentRecord` + `V2` partial unique index, `AlertProcessor` |
+| **Routing** (`routing/`) | Built & tested | `ImpactUrgencyMapper`, `CriticalityLookup` (`ConfigCriticalityLookup`), `AssignmentResolver` (exact → `alertType` → default triage group) |
+| **ServiceNow** (`servicenow/`) | Built & tested | `ServiceNowClient`, `FakeServiceNowClient`, `RestServiceNowClient` (`POST`, `GET`, `PATCH`) verified with WireMock |
+| **Grouping** (`grouping/`) | In progress | `DependencyLookup`, `ConfigDependencyLookup`, `GroupingService` done & tested; `setParent` + `AlertProcessor` hooks next |
+| **Resilience** (M5) | Planned | Timeouts, `429` exponential backoff + jitter + `Retry-After`, `correlation_id` idempotency check, retry worker |
+| **Problem & Knowledge** (M6) | Planned | Open Problem at 3 Incidents / 7 days; attach KB articles via `m2m_kb_task` |
+| **Runbooks** (M7) | Planned | Four broken scenarios diagnosed and documented (rate limit, idempotency timeout, slow business rule, silent ACL field drop) |
+
+## Why this project
+
+Pairs banking Java backend work with hands-on ServiceNow ITSM experience (Incident, Problem, Change, Knowledge). Focuses on the real edges of alert-to-ticket automation: stale state, concurrent duplicates, unconfigured hosts, silent API quirks, and retry safety.
+
+## Key design decisions
+
+- **Save-first async intake (`202 Accepted`):** Persist alerts in Postgres before calling ServiceNow so downstream outages never drop an alert.
+- **ServiceNow as source of truth:** Read live `state` and `resolved_at` from ServiceNow instead of trusting cached local state.
+- **Database-enforced concurrency guard:** A partial unique index (`uq_active_incident_per_fingerprint` on `fingerprint WHERE active = true`) lets closed Incidents repeat over time while blocking two concurrent active rows. A `correlation_id` is saved *before* calling ServiceNow `POST`.
+- **Urgency only escalates; `priority` is never sent:** Lowering urgency is a human decision, and omitting `priority` leaves ServiceNow's impact × urgency matrix authoritative.
+- **Pure-Java decision core behind interfaces:** `DedupeService`, `GroupingService`, `ImpactUrgencyMapper`, and `AssignmentResolver` have no Spring, DB, or HTTP calls. `CriticalityLookup`, `DependencyLookup`, and `ServiceNowClient` are interfaces so configs and WireMock swap cleanly for CMDB / live ServiceNow.
+- **Unconfigured host fallback:** Defaults to `MEDIUM` (`impact = 2`) + warning, matching the Service Desk assignment fallback. Production upgrade path: `CmdbCriticalityLookup` using a Postgres cache-aside table, TTL, and short negative caching against `cmdb_ci`.
+- **Out of scope — Change Management:** CAB approvals, risk assessment, and implementation windows are human governance, not alert automation.
+- **Spring Boot 4.2 details:** Uses modular `spring-boot-starter-restclient` and Jackson 3 (`tools.jackson.*`). Tests use shaded `wiremock-standalone:3.13.3` (no Jackson 2/3 clash) with `http2PlainDisabled(true)` so Java's `HttpClient` stays on HTTP/1.1 against Jetty/WireMock.
+
+## Quick start
+
+**Prerequisites:** Java 21, Docker Desktop.
+
+```bash
+docker compose up -d   # PostgreSQL 18 on localhost:5432
+./mvnw test            # Flyway runs V1 & V2; no live ServiceNow instance needed
+./mvnw spring-boot:run
+```
+
+### Sample request
+
+```bash
+curl -i -X POST http://localhost:8080/api/alerts \
+  -H "Content-Type: application/json" \
+  -d '{
+    "host": "db-prod-01",
+    "alertType": "DISK_FULL",
+    "message": "Disk /var at 95%",
+    "severity": "CRITICAL",
+    "timestamp": "2026-12-28T18:00:00Z"
+  }'
+```
+
+Returns `202 Accepted`: `{ "id": 1, "status": "RECEIVED" }`
+Invalid severity returns `400 Bad Request` (`application/problem+json`) with `errors.severity` naming the bad value and allowed enum constants.
+
+## Testing & coverage
+
+**122 passing tests:** plain JUnit 5 unit tests, WireMock HTTP contract tests (exact verbs, paths, `?sysparm_fields=state,resolved_at`, string field types, no `priority`, `404`, UTC parsing), and real PostgreSQL 18 integration tests (including `uq_active_incident_per_fingerprint` and `UNIQUE(correlation_id)`).
+
+| Class | Line % | Branch % |
+| --- | --- | --- |
+| `ApiExceptionHandler` | 100% (19/19) | 100% (12/12) |
+| `DedupeService` | 100% (14/14) | 100% (11/11) |
+| `Urgency` / `Impact` / `ImpactUrgencyMapper` | 100% | 100% |
+| `ConfigCriticalityLookup` | 100% (9/9) | 100% (2/2) |
+| `AssignmentResolver` | 100% (14/14) | 100% (4/4) |
+| `FakeServiceNowClient` | 100% (30/30) | 100% (6/6) |
+| `RestServiceNowClient` | 100% (58/58) | 100% (20/20) |
+| `AlertProcessor` | 100% (53/53) | 100% (14/14) |
+| `ConfigDependencyLookup` | 100% (14/14) | 100% (4/4) |
+| `GroupingService` | 100% (8/8) | 100% (6/6) |
+
+## Project layout
+
+Package-by-feature under `io.github.sashin123.incident` (no separate `persistence/` layer):
+
+```text
+src/main/java/io/github/sashin123/incident/
+├── intake/      AlertController, AlertService, AlertRequest, AlertAccepted, ApiExceptionHandler
+├── alert/       Alert, AlertRepository, Severity, AlertStatus, AlertOutcome
+├── dedupe/      DedupeService, AlertProcessor, IncidentRecord, IncidentRecordRepository, ...
+├── grouping/    DependencyLookup, ConfigDependencyLookup, GroupingService
+├── routing/     CriticalityLookup, ConfigCriticalityLookup, ImpactUrgencyMapper, AssignmentResolver, ...
+└── servicenow/  ServiceNowClient, RestServiceNowClient, FakeServiceNowClient, DTOs
+
+src/main/resources/db/migration/
+├── V1__create_alert_table.sql
+└── V2__create_incident_record_table.sql
+```
+
+## Roadmap & runbooks
+
+- **M4:** `setParent` on `ServiceNowClient` (fake + REST) and grouping/re-parenting hooks in `AlertProcessor` (15-min window, single-level dependencies).
+- **M5:** Timeouts, `429` backoff + jitter + `Retry-After`, `correlation_id` idempotency check, background retry worker.
+- **M6:** Problem records on recurrence (3 Incidents / 7 days) and KB linking (`m2m_kb_task`).
+- **M7:** Four runbooks in `docs/runbooks/`, including diagnosing a ServiceNow field-level ACL silently dropping a field on `200`/`201`.
+- **Live PDI checklist (post-holidays):** `reopen_count`, child auto-resolve, `correlation_id` writability, `m2m_kb_task`, silent ACL field drop, `429` / `Retry-After`.
+
+## Credits
+
+Core application logic written by Sashin Trout. AI coding agents were used for architecture discussion, code review, and test generation, with every test and edge case reviewed and verified locally.
