@@ -11,6 +11,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -97,6 +98,22 @@ public class RestServiceNowClient implements ServiceNowClient{
                 .body(Map.of("parent_incident", parentSysId))
                 .retrieve()
                 .toBodilessEntity();
+    }
+
+    @Override
+    public Optional<CreatedIncident> findByCorrelationId(String correlationId) {
+        ServiceNowResponse<List<ServiceNowIncidentPayload>> response = restClient.get()
+                .uri("/api/now/table/incident?sysparm_query=correlation_id={id}&sysparm_fields=sys_id,number", correlationId)
+                .retrieve()
+                .body(new ParameterizedTypeReference<ServiceNowResponse<List<ServiceNowIncidentPayload>>>() {});
+        if(response == null || response.result() == null || response.result().isEmpty()){
+            return Optional.empty();
+        }
+        ServiceNowIncidentPayload first = response.result().getFirst();
+
+
+
+        return Optional.of(new CreatedIncident(first.sysId(), first.number()));
     }
 
     private static IncidentState mapState(String snState){

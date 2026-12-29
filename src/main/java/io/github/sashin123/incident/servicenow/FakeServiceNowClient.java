@@ -1,5 +1,6 @@
 package io.github.sashin123.incident.servicenow;
 
+
 import io.github.sashin123.incident.dedupe.IncidentState;
 import io.github.sashin123.incident.routing.Urgency;
 
@@ -19,7 +20,7 @@ public class FakeServiceNowClient implements ServiceNowClient {
         int id = nextId++;
         String sysId = "fake-sys-" + id;
         String number = String.format("INC%07d", id);
-        incidents.put(sysId, new FakeIncident(request, IncidentState.OPEN, null, request.urgency()));
+        incidents.put(sysId, new FakeIncident(request, IncidentState.OPEN, null, request.urgency(), number));
         return new CreatedIncident(sysId, number);
     }
 
@@ -51,6 +52,16 @@ public class FakeServiceNowClient implements ServiceNowClient {
         requireIncident(childSysId).parentSysId = parentSysId;
     }
 
+    @Override
+    public Optional<CreatedIncident> findByCorrelationId(String correlationId) {
+        for(Map.Entry<String, FakeIncident> entry : incidents.entrySet()){
+            if (correlationId != null && correlationId.equals(entry.getValue().request.correlationId())){
+                return Optional.of(new CreatedIncident(entry.getKey(), entry.getValue().number));
+            }
+        }
+        return Optional.empty();
+    }
+
     public void resolve(String sysId, Instant resolvedAt){
         FakeIncident inc = requireIncident(sysId);
         inc.state = IncidentState.RESOLVED;
@@ -78,12 +89,14 @@ public class FakeServiceNowClient implements ServiceNowClient {
         private Instant resolvedAt;
         private Urgency urgency;
         private String parentSysId;
+        private final String number;
 
-        FakeIncident(CreateIncidentRequest request, IncidentState state, Instant resolvedAt, Urgency urgency) {
+        FakeIncident(CreateIncidentRequest request, IncidentState state, Instant resolvedAt, Urgency urgency, String number) {
             this.request = request;
             this.state = state;
             this.resolvedAt = resolvedAt;
             this.urgency = urgency;
+            this.number = number;
         }
     }
 

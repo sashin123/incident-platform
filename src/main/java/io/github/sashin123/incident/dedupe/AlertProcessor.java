@@ -50,12 +50,26 @@ public class AlertProcessor {
         Optional<IncidentRecord> activeOpt = incidentRecordRepository.findByFingerprintAndActiveTrue(alert.getFingerprint());
         ExistingIncident existing = null;
         Instant now = Instant.now(clock);
+
         if (activeOpt.isPresent()) {
-            Optional<IncidentStatus> statusOpt = serviceNowClient.getIncidentStatus(activeOpt.get().getSnSysId());
-            if (statusOpt.isPresent()) {
-                existing = new ExistingIncident(statusOpt.get().state(), statusOpt.get().resolvedAt(), activeOpt.get().getCurrentUrgency());
+            IncidentRecord active = activeOpt.get();
+            if (active.getSnSysId() == null) {
+                Optional<CreatedIncident> found = serviceNowClient.findByCorrelationId(active.getCorrelationId());
+                if (found.isPresent()) {
+                    active.setSnSysId(found.get().sysId());
+                    active.setSnNumber(found.get().number());
+                    incidentRecordRepository.save(active);
+                    reparentRecentChildren(alert.getHost(), active, now);
+                    return markProcessed(alert, AlertOutcome.CREATED, active.getId());
+                }
+            } else {
+                Optional<IncidentStatus> statusOpt = serviceNowClient.getIncidentStatus(active.getSnSysId());
+                if (statusOpt.isPresent()) {
+                    existing = new ExistingIncident(statusOpt.get().state(), statusOpt.get().resolvedAt(), active.getCurrentUrgency());
+                }
             }
         }
+
         DedupeDecision decision = dedupeService.decide(existing, incomingUrgency, now);
 
         if (decision.action() == DedupeAction.CREATE_NEW) {
@@ -129,6 +143,9 @@ public class AlertProcessor {
 
         List<IncidentRecord> candidates =  incidentRecordRepository.findByFingerprintStartingWithAndActiveTrueAndParentIncidentRecordIdIsNull(parentHostOpt.get() + ":");
         for(IncidentRecord candidate : candidates){
+            if (candidate.getSnSysId() == null) {
+                continue;
+            }
             Optional<IncidentStatus> statusopt = serviceNowClient.getIncidentStatus(candidate.getSnSysId());
 
             if(statusopt.isPresent() && statusopt.get().state() == IncidentState.OPEN){

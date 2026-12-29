@@ -15,4 +15,7 @@ public interface ServiceNowClient {
     void reopen(String sysId, Urgency newUrgency);
 
     void setParent(String childSysId, String parentSysId);
+
+    Optional<CreatedIncident> findByCorrelationId(String correlationId);
+
 }

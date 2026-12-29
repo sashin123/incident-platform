@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
@@ -43,6 +44,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.patchRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -802,6 +804,155 @@ class AlertProcessorIntegrationTest {
         wireMock.verify(1, getRequestedFor(urlEqualTo(childStatusUrl)));
         wireMock.verify(0, getRequestedFor(urlEqualTo(parentStatusUrl)));
         wireMock.verify(0, postRequestedFor(anyUrl()));
+        wireMock.verify(0, patchRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void processWhenActiveIncidentHasNullSysIdAndCorrelationIdMatchesBackfillsAndMarksCreated() {
+        // given
+        IncidentRecord existing = saveActiveIncident(null, null, "corr-backfill-001", Urgency.MEDIUM);
+        Alert alert = alertRepository.saveAndFlush(new Alert(HOST, ALERT_TYPE, MESSAGE, Severity.MAJOR, NOW));
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/incident"))
+                .withQueryParam("sysparm_query", equalTo("correlation_id=corr-backfill-001"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id,number"))
+                .willReturn(okJson("""
+                        {
+                          "result": [
+                            {
+                              "sys_id": "sn-backfilled-001",
+                              "number": "INC0010001"
+                            }
+                          ]
+                        }
+                        """)));
+
+        // when
+        AlertOutcome outcome = processor.process(alert);
+        entityManager.flush();
+        entityManager.clear();
+
+        // then
+        assertEquals(AlertOutcome.CREATED, outcome);
+        IncidentRecord reloadedRecord = incidentRecordRepository.findById(existing.getId()).orElseThrow();
+        assertTrue(reloadedRecord.isActive());
+        assertEquals("sn-backfilled-001", reloadedRecord.getSnSysId());
+        assertEquals("INC0010001", reloadedRecord.getSnNumber());
+
+        Alert savedAlert = alertRepository.findById(alert.getId()).orElseThrow();
+        assertEquals(AlertStatus.PROCESSED, savedAlert.getStatus());
+        assertEquals(AlertOutcome.CREATED, savedAlert.getOutcome());
+        assertEquals(existing.getId(), savedAlert.getIncidentRecordId());
+
+        wireMock.verify(1, getRequestedFor(urlPathEqualTo("/api/now/table/incident"))
+                .withQueryParam("sysparm_query", equalTo("correlation_id=corr-backfill-001"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id,number")));
+        wireMock.verify(0, getRequestedFor(urlPathEqualTo("/api/now/table/incident/null")));
+        wireMock.verify(0, postRequestedFor(anyUrl()));
+        wireMock.verify(0, patchRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void processWhenActiveIncidentHasNullSysIdAndCorrelationIdMissingDeactivatesOldAndCreatesNew() {
+        // given
+        IncidentRecord existing = saveActiveIncident(null, null, "corr-empty-001", Urgency.LOW);
+        Alert alert = alertRepository.saveAndFlush(new Alert(HOST, ALERT_TYPE, MESSAGE, Severity.CRITICAL, NOW));
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/incident"))
+                .withQueryParam("sysparm_query", equalTo("correlation_id=corr-empty-001"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id,number"))
+                .willReturn(okJson("""
+                        {
+                          "result": []
+                        }
+                        """)));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "sn-created-after-empty-001",
+                            "number": "INC0010002"
+                          }
+                        }
+                        """)));
+
+        // when
+        AlertOutcome outcome = processor.process(alert);
+        entityManager.flush();
+        entityManager.clear();
+
+        // then
+        assertEquals(AlertOutcome.CREATED, outcome);
+        IncidentRecord oldRecord = incidentRecordRepository.findById(existing.getId()).orElseThrow();
+        assertFalse(oldRecord.isActive());
+        assertNull(oldRecord.getSnSysId());
+
+        IncidentRecord newRecord = incidentRecordRepository.findByFingerprintAndActiveTrue(FINGERPRINT).orElseThrow();
+        assertNotEquals(existing.getId(), newRecord.getId());
+        assertNotEquals("corr-empty-001", newRecord.getCorrelationId());
+        assertDoesNotThrow(() -> UUID.fromString(newRecord.getCorrelationId()));
+        assertEquals("sn-created-after-empty-001", newRecord.getSnSysId());
+        assertEquals("INC0010002", newRecord.getSnNumber());
+        assertEquals(Urgency.HIGH, newRecord.getCurrentUrgency());
+        assertTrue(newRecord.isActive());
+
+        Alert savedAlert = alertRepository.findById(alert.getId()).orElseThrow();
+        assertEquals(AlertStatus.PROCESSED, savedAlert.getStatus());
+        assertEquals(AlertOutcome.CREATED, savedAlert.getOutcome());
+        assertEquals(newRecord.getId(), savedAlert.getIncidentRecordId());
+
+        wireMock.verify(1, getRequestedFor(urlPathEqualTo("/api/now/table/incident"))
+                .withQueryParam("sysparm_query", equalTo("correlation_id=corr-empty-001"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id,number")));
+        wireMock.verify(0, getRequestedFor(urlPathEqualTo("/api/now/table/incident/null")));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/now/table/incident"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "short_description": "CPU_HIGH on web-01",
+                          "description": "CPU usage exceeded 95%% for 5m",
+                          "cmdb_ci": "web-01",
+                          "impact": "1",
+                          "urgency": "1",
+                          "assignment_group": "Platform Ops",
+                          "correlation_id": "%s"
+                        }
+                        """.formatted(newRecord.getCorrelationId()), false, false)));
+        wireMock.verify(0, patchRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void processChildAlertWhenParentHasNullSysIdSkipsParentAndCreatesStandaloneIncident() {
+        // given
+        saveActiveIncident(PARENT_FINGERPRINT, null, null, "corr-parent-null-001", Urgency.HIGH);
+        Alert alert = alertRepository.saveAndFlush(new Alert(CHILD_HOST, CHILD_ALERT_TYPE, "500 errors spiking", Severity.MAJOR, NOW));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "sn-child-null-parent-001",
+                            "number": "INC0010003"
+                          }
+                        }
+                        """)));
+
+        // when
+        AlertOutcome outcome = processor.process(alert);
+        entityManager.flush();
+        entityManager.clear();
+
+        // then
+        assertEquals(AlertOutcome.CREATED, outcome);
+        IncidentRecord childRecord = incidentRecordRepository.findByFingerprintAndActiveTrue(CHILD_FINGERPRINT).orElseThrow();
+        assertEquals("sn-child-null-parent-001", childRecord.getSnSysId());
+        assertEquals("INC0010003", childRecord.getSnNumber());
+        assertNull(childRecord.getParentIncidentRecordId());
+
+        Alert savedAlert = alertRepository.findById(alert.getId()).orElseThrow();
+        assertEquals(AlertStatus.PROCESSED, savedAlert.getStatus());
+        assertEquals(AlertOutcome.CREATED, savedAlert.getOutcome());
+        assertEquals(childRecord.getId(), savedAlert.getIncidentRecordId());
+
+        wireMock.verify(0, getRequestedFor(anyUrl()));
+        wireMock.verify(0, getRequestedFor(urlPathEqualTo("/api/now/table/incident/null")));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/now/table/incident")));
         wireMock.verify(0, patchRequestedFor(anyUrl()));
     }
 

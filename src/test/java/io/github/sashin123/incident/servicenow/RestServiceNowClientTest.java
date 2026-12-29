@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.Optional;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
@@ -27,6 +28,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.patchRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -442,5 +444,84 @@ class RestServiceNowClientTest {
                           "parent_incident": "parent-456"
                         }
                         """, false, false)));
+    }
+
+    @Test
+    void findByCorrelationIdRequestsExpectedQueryAndReturnsFirstMatchingIncident() {
+        // given
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/incident"))
+                .withQueryParam("sysparm_query", equalTo("correlation_id=corr-123"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id,number"))
+                .willReturn(okJson("""
+                        {
+                          "result": [
+                            {
+                              "sys_id": "abc123",
+                              "number": "INC0001234"
+                            }
+                          ]
+                        }
+                        """)));
+
+        // when
+        Optional<CreatedIncident> actual = client.findByCorrelationId("corr-123");
+
+        // then
+        assertEquals(Optional.of(new CreatedIncident("abc123", "INC0001234")), actual);
+        wireMock.verify(getRequestedFor(urlPathEqualTo("/api/now/table/incident"))
+                .withQueryParam("sysparm_query", equalTo("correlation_id=corr-123"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id,number")));
+    }
+
+    @Test
+    void findByCorrelationIdReturnsEmptyWhenResultIsEmptyArray() {
+        // given
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/incident"))
+                .withQueryParam("sysparm_query", equalTo("correlation_id=corr-123"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id,number"))
+                .willReturn(okJson("""
+                        {
+                          "result": []
+                        }
+                        """)));
+
+        // when
+        Optional<CreatedIncident> actual = client.findByCorrelationId("corr-123");
+
+        // then
+        assertEquals(Optional.empty(), actual);
+    }
+
+    @Test
+    void findByCorrelationIdReturnsEmptyWhenResultIsMissing() {
+        // given
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/incident"))
+                .withQueryParam("sysparm_query", equalTo("correlation_id=corr-123"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id,number"))
+                .willReturn(okJson("{}")));
+
+        // when
+        Optional<CreatedIncident> actual = client.findByCorrelationId("corr-123");
+
+        // then
+        assertEquals(Optional.empty(), actual);
+    }
+
+    @Test
+    void findByCorrelationIdReturnsEmptyWhenResponseBodyIsEmpty() {
+        // given
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/incident"))
+                .withQueryParam("sysparm_query", equalTo("correlation_id=corr-123"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id,number"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("")));
+
+        // when
+        Optional<CreatedIncident> actual = client.findByCorrelationId("corr-123");
+
+        // then
+        assertEquals(Optional.empty(), actual);
     }
 }

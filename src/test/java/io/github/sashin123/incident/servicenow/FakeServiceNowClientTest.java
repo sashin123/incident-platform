@@ -304,6 +304,43 @@ class FakeServiceNowClientTest {
         assertEquals("Unknown sysId: missing", thrown.getMessage());
     }
 
+    @Test
+    void findByCorrelationIdReturnsMatchingIncidentEvenWhenNotFirst() {
+        // given
+        client.createIncident(requestWithCorrelationId("corr-first"));
+        CreatedIncident second = client.createIncident(requestWithCorrelationId("corr-second"));
+
+        // when
+        Optional<CreatedIncident> actual = client.findByCorrelationId("corr-second");
+
+        // then
+        assertEquals(Optional.of(second), actual);
+    }
+
+    @Test
+    void findByCorrelationIdReturnsEmptyWhenNoIncidentMatches() {
+        // given
+        client.createIncident(requestWithCorrelationId("corr-first"));
+
+        // when
+        Optional<CreatedIncident> actual = client.findByCorrelationId("corr-missing");
+
+        // then
+        assertEquals(Optional.empty(), actual);
+    }
+
+    @Test
+    void findByCorrelationIdReturnsEmptyWhenCorrelationIdIsNull() {
+        // given
+        client.createIncident(requestWithCorrelationId(null));
+
+        // when
+        Optional<CreatedIncident> actual = client.findByCorrelationId(null);
+
+        // then
+        assertEquals(Optional.empty(), actual);
+    }
+
     private static CreateIncidentRequest requestWithUrgency(Urgency urgency) {
         return new CreateIncidentRequest(
                 "CPU high on web-01",
@@ -313,6 +350,18 @@ class FakeServiceNowClientTest {
                 urgency,
                 "Platform Ops",
                 "web-01:cpu_high"
+        );
+    }
+
+    private static CreateIncidentRequest requestWithCorrelationId(String correlationId) {
+        return new CreateIncidentRequest(
+                "CPU high on web-01",
+                "CPU usage exceeded 95% for 5m",
+                "web-01",
+                Impact.HIGH,
+                Urgency.MEDIUM,
+                "Platform Ops",
+                correlationId
         );
     }
 }
