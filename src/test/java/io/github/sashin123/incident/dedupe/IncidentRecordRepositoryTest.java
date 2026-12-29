@@ -1,0 +1,123 @@
+package io.github.sashin123.incident.dedupe;
+
+import io.github.sashin123.incident.routing.Urgency;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+@SpringBootTest
+@Transactional
+class IncidentRecordRepositoryTest {
+
+    @Autowired
+    private IncidentRecordRepository repository;
+
+    @PersistenceContext
+    private EntityManager entityManager;
+
+    @Test
+    void findByFingerprintAndActiveTrueReturnsSavedActiveIncident() {
+        // given
+        IncidentRecord record = new IncidentRecord("web-01:CPU_HIGH", "corr-active-001", Urgency.HIGH);
+        repository.saveAndFlush(record);
+        entityManager.clear();
+
+        // when
+        Optional<IncidentRecord> found = repository.findByFingerprintAndActiveTrue("web-01:CPU_HIGH");
+
+        // then
+        assertTrue(found.isPresent());
+        IncidentRecord loaded = found.get();
+        assertNotNull(loaded.getId());
+        assertTrue(loaded.isActive());
+        assertNotNull(loaded.getCreatedAt());
+        assertEquals("web-01:CPU_HIGH", loaded.getFingerprint());
+        assertEquals("corr-active-001", loaded.getCorrelationId());
+        assertEquals(Urgency.HIGH, loaded.getCurrentUrgency());
+    }
+
+    @Test
+    void findByFingerprintAndActiveTrueReturnsEmptyWhenOnlyInactiveIncidentExists() {
+        // given
+        IncidentRecord record = new IncidentRecord("web-02:DISK_FULL", "corr-inactive-001", Urgency.MEDIUM);
+        record.setActive(false);
+        repository.saveAndFlush(record);
+        entityManager.clear();
+
+        // when
+        Optional<IncidentRecord> found = repository.findByFingerprintAndActiveTrue("web-02:DISK_FULL");
+
+        // then
+        assertEquals(Optional.empty(), found);
+    }
+
+    @Test
+    void saveAndFlushSecondActiveIncidentWithSameFingerprintThrowsDataIntegrityViolation() {
+        // given
+        IncidentRecord first = new IncidentRecord("db-01:CONN_LIMIT", "corr-dup-fp-001", Urgency.HIGH);
+        repository.saveAndFlush(first);
+        IncidentRecord second = new IncidentRecord("db-01:CONN_LIMIT", "corr-dup-fp-002", Urgency.LOW);
+
+        // when / then
+        DataIntegrityViolationException ex = assertThrows(
+                DataIntegrityViolationException.class,
+                () -> repository.saveAndFlush(second)
+        );
+        assertTrue(
+                ex.getMostSpecificCause().getMessage().contains("uq_active_incident_per_fingerprint"),
+                () -> "Expected violation of uq_active_incident_per_fingerprint, got: " + ex.getMostSpecificCause().getMessage()
+        );
+    }
+
+    @Test
+    void saveAndFlushSecondActiveIncidentWithSameFingerprintSucceedsAfterFirstDeactivated() {
+        // given
+        IncidentRecord first = new IncidentRecord("app-01:OOM", "corr-reopen-001", Urgency.MEDIUM);
+        repository.saveAndFlush(first);
+        first.setActive(false);
+        repository.saveAndFlush(first);
+
+        IncidentRecord second = new IncidentRecord("app-01:OOM", "corr-reopen-002", Urgency.HIGH);
+
+        // when
+        IncidentRecord savedSecond = repository.saveAndFlush(second);
+        entityManager.clear();
+
+        // then
+        Optional<IncidentRecord> found = repository.findByFingerprintAndActiveTrue("app-01:OOM");
+        assertTrue(found.isPresent());
+        assertEquals(savedSecond.getId(), found.get().getId());
+        assertEquals("corr-reopen-002", found.get().getCorrelationId());
+        assertEquals(Urgency.HIGH, found.get().getCurrentUrgency());
+        assertTrue(found.get().isActive());
+    }
+
+    @Test
+    void saveAndFlushSecondActiveIncidentWithSameCorrelationIdThrowsDataIntegrityViolation() {
+        // given
+        IncidentRecord first = new IncidentRecord("cache-01:EVICT_SPIKE", "corr-shared-001", Urgency.LOW);
+        repository.saveAndFlush(first);
+        IncidentRecord second = new IncidentRecord("cache-02:LATENCY_HIGH", "corr-shared-001", Urgency.HIGH);
+
+        // when / then
+        DataIntegrityViolationException ex = assertThrows(
+                DataIntegrityViolationException.class,
+                () -> repository.saveAndFlush(second)
+        );
+        assertTrue(
+                ex.getMostSpecificCause().getMessage().contains("correlation_id"),
+                () -> "Expected violation of correlation_id unique constraint, got: " + ex.getMostSpecificCause().getMessage()
+        );
+    }
+}
