@@ -13,4 +13,6 @@ public interface ServiceNowClient {
     void raiseUrgency(String sysId, Urgency urgency);
 
     void reopen(String sysId, Urgency newUrgency);
+
+    void setParent(String childSysId, String parentSysId);
 }

@@ -425,4 +425,22 @@ class RestServiceNowClientTest {
                         }
                         """, false, false)));
     }
+
+    @Test
+    void setParentPatchesParentIncidentOnChild() {
+        // given
+        wireMock.stubFor(patch(urlEqualTo("/api/now/table/incident/child-123"))
+                .willReturn(ok()));
+
+        // when
+        client.setParent("child-123", "parent-456");
+
+        // then
+        wireMock.verify(patchRequestedFor(urlEqualTo("/api/now/table/incident/child-123"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "parent_incident": "parent-456"
+                        }
+                        """, false, false)));
+    }
 }

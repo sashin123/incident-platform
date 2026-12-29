@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Optional;
 
 public class FakeServiceNowClient implements ServiceNowClient {
+
     private final Map<String, FakeIncident> incidents = new LinkedHashMap<>();
 
     private int nextId = 1;
@@ -44,6 +45,12 @@ public class FakeServiceNowClient implements ServiceNowClient {
         if(newUrgency != null) inc.urgency = newUrgency;
     }
 
+    @Override
+    public void setParent(String childSysId, String parentSysId) {
+        requireIncident(parentSysId);
+        requireIncident(childSysId).parentSysId = parentSysId;
+    }
+
     public void resolve(String sysId, Instant resolvedAt){
         FakeIncident inc = requireIncident(sysId);
         inc.state = IncidentState.RESOLVED;
@@ -70,6 +77,7 @@ public class FakeServiceNowClient implements ServiceNowClient {
         private IncidentState state;
         private Instant resolvedAt;
         private Urgency urgency;
+        private String parentSysId;
 
         FakeIncident(CreateIncidentRequest request, IncidentState state, Instant resolvedAt, Urgency urgency) {
             this.request = request;
@@ -77,6 +85,10 @@ public class FakeServiceNowClient implements ServiceNowClient {
             this.resolvedAt = resolvedAt;
             this.urgency = urgency;
         }
+    }
+
+    public String parentSysId(String sysId){
+        return requireIncident(sysId).parentSysId;
     }
 
 

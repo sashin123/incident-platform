@@ -2,7 +2,7 @@
 
 A Java 21 / Spring Boot 4.2 / PostgreSQL 18 service that ingests infrastructure alerts, deduplicates and groups related ones, routes them, and creates or updates ServiceNow Incidents via the Table API.
 
-> **Status:** In progress — M0–M3 complete, M4 underway (**122 passing tests**). Live ServiceNow developer instance (PDI) checks are deferred until PDIs reopen after the holidays; HTTP integration is verified locally with WireMock and PostgreSQL 18.
+> **Status:** In progress — M0–M4 complete (**137 passing tests**; next: M5 failure handling). Live ServiceNow developer instance (PDI) checks are deferred until PDIs reopen after the holidays; HTTP integration is verified locally with WireMock and PostgreSQL 18.
 
 ## Pipeline
 
@@ -13,8 +13,8 @@ A Java 21 / Spring Boot 4.2 / PostgreSQL 18 service that ingests infrastructure 
 | **Intake** (`intake/`, `alert/`) | Built & tested | `POST /api/alerts` persists alerts and returns `202 Accepted`; invalid payloads return `400` `application/problem+json` with field errors |
 | **Dedupe** (`dedupe/`) | Built & tested | Pure-Java `DedupeService` (`CREATE_NEW` / `DUPLICATE` / `REOPEN`), `IncidentRecord` + `V2` partial unique index, `AlertProcessor` |
 | **Routing** (`routing/`) | Built & tested | `ImpactUrgencyMapper`, `CriticalityLookup` (`ConfigCriticalityLookup`), `AssignmentResolver` (exact → `alertType` → default triage group) |
-| **ServiceNow** (`servicenow/`) | Built & tested | `ServiceNowClient`, `FakeServiceNowClient`, `RestServiceNowClient` (`POST`, `GET`, `PATCH`) verified with WireMock |
-| **Grouping** (`grouping/`) | In progress | `DependencyLookup`, `ConfigDependencyLookup`, `GroupingService` done & tested; `setParent` + `AlertProcessor` hooks next |
+| **ServiceNow** (`servicenow/`) | Built & tested | `ServiceNowClient`, `FakeServiceNowClient`, `RestServiceNowClient` (`POST`, `GET`, `PATCH` incl. `setParent`) verified with WireMock |
+| **Grouping** (`grouping/`) | Built & tested | `DependencyLookup`, `ConfigDependencyLookup`, `GroupingService`, plus parent-first `GROUPED` and child-first re-parenting (15-min window) in `AlertProcessor` |
 | **Resilience** (M5) | Planned | Timeouts, `429` exponential backoff + jitter + `Retry-After`, `correlation_id` idempotency check, retry worker |
 | **Problem & Knowledge** (M6) | Planned | Open Problem at 3 Incidents / 7 days; attach KB articles via `m2m_kb_task` |
 | **Runbooks** (M7) | Planned | Four broken scenarios diagnosed and documented (rate limit, idempotency timeout, slow business rule, silent ACL field drop) |
@@ -63,7 +63,7 @@ Invalid severity returns `400 Bad Request` (`application/problem+json`) with `er
 
 ## Testing & coverage
 
-**122 passing tests:** plain JUnit 5 unit tests, WireMock HTTP contract tests (exact verbs, paths, `?sysparm_fields=state,resolved_at`, string field types, no `priority`, `404`, UTC parsing), and real PostgreSQL 18 integration tests (including `uq_active_incident_per_fingerprint` and `UNIQUE(correlation_id)`).
+**137 passing tests:** plain JUnit 5 unit tests, WireMock HTTP contract tests (exact verbs, paths, `?sysparm_fields=state,resolved_at`, string field types, no `priority`, `404`, UTC parsing, `parent_incident`), and real PostgreSQL 18 integration tests (including `uq_active_incident_per_fingerprint`, `UNIQUE(correlation_id)`, prefix queries, parent-first `GROUPED`, and child-first re-parenting).
 
 | Class | Line % | Branch % |
 | --- | --- | --- |
@@ -72,11 +72,13 @@ Invalid severity returns `400 Bad Request` (`application/problem+json`) with `er
 | `Urgency` / `Impact` / `ImpactUrgencyMapper` | 100% | 100% |
 | `ConfigCriticalityLookup` | 100% (9/9) | 100% (2/2) |
 | `AssignmentResolver` | 100% (14/14) | 100% (4/4) |
-| `FakeServiceNowClient` | 100% (30/30) | 100% (6/6) |
-| `RestServiceNowClient` | 100% (58/58) | 100% (20/20) |
-| `AlertProcessor` | 100% (53/53) | 100% (14/14) |
+| `FakeServiceNowClient` | 100% (30/30)* | 100% (6/6)* |
+| `RestServiceNowClient` | 100% (64/64) | 100% (20/20) |
+| `AlertProcessor` | 100% (79/79) | 100% (30/30) |
 | `ConfigDependencyLookup` | 100% (14/14) | 100% (4/4) |
 | `GroupingService` | 100% (8/8) | 100% (6/6) |
+
+*\*Measured before adding `setParent`; all 5 new `setParent` tests pass.*
 
 ## Project layout
 
@@ -98,7 +100,6 @@ src/main/resources/db/migration/
 
 ## Roadmap & runbooks
 
-- **M4:** `setParent` on `ServiceNowClient` (fake + REST) and grouping/re-parenting hooks in `AlertProcessor` (15-min window, single-level dependencies).
 - **M5:** Timeouts, `429` backoff + jitter + `Retry-After`, `correlation_id` idempotency check, background retry worker.
 - **M6:** Problem records on recurrence (3 Incidents / 7 days) and KB linking (`m2m_kb_task`).
 - **M7:** Four runbooks in `docs/runbooks/`, including diagnosing a ServiceNow field-level ACL silently dropping a field on `200`/`201`.

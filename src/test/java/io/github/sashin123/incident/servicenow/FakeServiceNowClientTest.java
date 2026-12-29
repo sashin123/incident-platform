@@ -244,6 +244,66 @@ class FakeServiceNowClientTest {
         assertEquals("Unknown sysId: missing", thrown.getMessage());
     }
 
+    @Test
+    void setParentSetsParentSysIdOnChild() {
+        // given
+        CreatedIncident parent = client.createIncident(requestWithUrgency(Urgency.HIGH));
+        CreatedIncident child = client.createIncident(requestWithUrgency(Urgency.LOW));
+
+        // when
+        client.setParent(child.sysId(), parent.sysId());
+
+        // then
+        assertEquals(parent.sysId(), client.parentSysId(child.sysId()));
+    }
+
+    @Test
+    void setParentThrowsForUnknownParentSysId() {
+        // given
+        CreatedIncident child = client.createIncident(requestWithUrgency(Urgency.LOW));
+        String unknownParentSysId = "missing";
+
+        // when
+        IllegalArgumentException thrown = assertThrows(
+                IllegalArgumentException.class,
+                () -> client.setParent(child.sysId(), unknownParentSysId)
+        );
+
+        // then
+        assertEquals("Unknown sysId: missing", thrown.getMessage());
+    }
+
+    @Test
+    void setParentThrowsForUnknownChildSysId() {
+        // given
+        CreatedIncident parent = client.createIncident(requestWithUrgency(Urgency.HIGH));
+        String unknownChildSysId = "missing";
+
+        // when
+        IllegalArgumentException thrown = assertThrows(
+                IllegalArgumentException.class,
+                () -> client.setParent(unknownChildSysId, parent.sysId())
+        );
+
+        // then
+        assertEquals("Unknown sysId: missing", thrown.getMessage());
+    }
+
+    @Test
+    void parentSysIdThrowsForUnknownSysId() {
+        // given
+        String unknownSysId = "missing";
+
+        // when
+        IllegalArgumentException thrown = assertThrows(
+                IllegalArgumentException.class,
+                () -> client.parentSysId(unknownSysId)
+        );
+
+        // then
+        assertEquals("Unknown sysId: missing", thrown.getMessage());
+    }
+
     private static CreateIncidentRequest requestWithUrgency(Urgency urgency) {
         return new CreateIncidentRequest(
                 "CPU high on web-01",

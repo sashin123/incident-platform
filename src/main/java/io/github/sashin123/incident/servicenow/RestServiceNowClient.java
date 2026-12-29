@@ -90,6 +90,15 @@ public class RestServiceNowClient implements ServiceNowClient{
                 .toBodilessEntity();
     }
 
+    @Override
+    public void setParent(String childSysId, String parentSysId) {
+        restClient.patch()
+                .uri("/api/now/table/incident/{sysId}", childSysId)
+                .body(Map.of("parent_incident", parentSysId))
+                .retrieve()
+                .toBodilessEntity();
+    }
+
     private static IncidentState mapState(String snState){
         if(snState == null){
             throw new IllegalStateException("ServiceNow incident state is missing");

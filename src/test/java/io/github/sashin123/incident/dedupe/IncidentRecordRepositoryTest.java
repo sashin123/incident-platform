@@ -9,6 +9,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -119,5 +120,52 @@ class IncidentRecordRepositoryTest {
                 ex.getMostSpecificCause().getMessage().contains("correlation_id"),
                 () -> "Expected violation of correlation_id unique constraint, got: " + ex.getMostSpecificCause().getMessage()
         );
+    }
+
+    @Test
+    void findByFingerprintStartingWithAndActiveTrueAndParentIncidentRecordIdIsNullMatchesExactHostPrefix() {
+        // given
+        IncidentRecord matching = repository.saveAndFlush(new IncidentRecord("app-1:DB_ERROR", "corr-prefix-001", Urgency.HIGH));
+        repository.saveAndFlush(new IncidentRecord("app-10:DB_ERROR", "corr-prefix-002", Urgency.HIGH));
+        entityManager.clear();
+
+        // when
+        List<IncidentRecord> found = repository.findByFingerprintStartingWithAndActiveTrueAndParentIncidentRecordIdIsNull("app-1:");
+
+        // then
+        assertEquals(List.of(matching.getId()), found.stream().map(IncidentRecord::getId).toList());
+    }
+
+    @Test
+    void findByFingerprintStartingWithAndActiveTrueAndParentIncidentRecordIdIsNullExcludesInactiveRecords() {
+        // given
+        IncidentRecord active = repository.saveAndFlush(new IncidentRecord("app-2:DB_ERROR", "corr-active-prefix-001", Urgency.HIGH));
+        IncidentRecord inactive = new IncidentRecord("app-2:TIMEOUT", "corr-active-prefix-002", Urgency.MEDIUM);
+        inactive.setActive(false);
+        repository.saveAndFlush(inactive);
+        entityManager.clear();
+
+        // when
+        List<IncidentRecord> found = repository.findByFingerprintStartingWithAndActiveTrueAndParentIncidentRecordIdIsNull("app-2:");
+
+        // then
+        assertEquals(List.of(active.getId()), found.stream().map(IncidentRecord::getId).toList());
+    }
+
+    @Test
+    void findByFingerprintStartingWithAndActiveTrueAndParentIncidentRecordIdIsNullExcludesAlreadyParentedRecords() {
+        // given
+        IncidentRecord parent = repository.saveAndFlush(new IncidentRecord("db-2:DOWN", "corr-parent-prefix-001", Urgency.HIGH));
+        IncidentRecord unparented = repository.saveAndFlush(new IncidentRecord("app-3:DB_ERROR", "corr-parent-prefix-002", Urgency.HIGH));
+        IncidentRecord parented = new IncidentRecord("app-3:TIMEOUT", "corr-parent-prefix-003", Urgency.MEDIUM);
+        parented.setParentIncidentRecordId(parent.getId());
+        repository.saveAndFlush(parented);
+        entityManager.clear();
+
+        // when
+        List<IncidentRecord> found = repository.findByFingerprintStartingWithAndActiveTrueAndParentIncidentRecordIdIsNull("app-3:");
+
+        // then
+        assertEquals(List.of(unparented.getId()), found.stream().map(IncidentRecord::getId).toList());
     }
 }
