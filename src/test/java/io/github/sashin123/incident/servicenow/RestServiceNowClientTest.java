@@ -524,4 +524,242 @@ class RestServiceNowClientTest {
         // then
         assertEquals(Optional.empty(), actual);
     }
+
+    @Test
+    void createProblemPostsExpectedJsonAndReturnsCreatedProblem() {
+        // given
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/problem"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "prb-123",
+                            "number": "PRB0001234"
+                          }
+                        }
+                        """)));
+        CreateProblemRequest request = new CreateProblemRequest(
+                "Recurring CPU high on web-01",
+                "web-01",
+                "Platform Ops"
+        );
+
+        // when
+        CreatedProblem actual = client.createProblem(request);
+
+        // then
+        assertEquals(new CreatedProblem("prb-123", "PRB0001234"), actual);
+        wireMock.verify(postRequestedFor(urlEqualTo("/api/now/table/problem"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "short_description": "Recurring CPU high on web-01",
+                          "cmdb_ci": "web-01",
+                          "assignment_group": "Platform Ops"
+                        }
+                        """, false, false)));
+    }
+
+    @Test
+    void createProblemThrowsWhenResultIsMissing() {
+        // given
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/problem"))
+                .willReturn(okJson("{}")));
+        CreateProblemRequest request = new CreateProblemRequest(
+                "Recurring CPU high on web-01",
+                "web-01",
+                "Platform Ops"
+        );
+
+        // when
+        IllegalStateException thrown = assertThrows(
+                IllegalStateException.class,
+                () -> client.createProblem(request)
+        );
+
+        // then
+        assertEquals("ServiceNow createProblem returned an empty response", thrown.getMessage());
+    }
+
+    @Test
+    void createProblemThrowsWhenResponseBodyIsEmpty() {
+        // given
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/problem"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("")));
+        CreateProblemRequest request = new CreateProblemRequest(
+                "Recurring CPU high on web-01",
+                "web-01",
+                "Platform Ops"
+        );
+
+        // when
+        IllegalStateException thrown = assertThrows(
+                IllegalStateException.class,
+                () -> client.createProblem(request)
+        );
+
+        // then
+        assertEquals("ServiceNow createProblem returned an empty response", thrown.getMessage());
+    }
+
+    @Test
+    void linkIncidentToProblemPatchesProblemIdOnIncident() {
+        // given
+        wireMock.stubFor(patch(urlEqualTo("/api/now/table/incident/inc-123"))
+                .willReturn(ok()));
+
+        // when
+        client.linkIncidentToProblem("inc-123", "prb-456");
+
+        // then
+        wireMock.verify(patchRequestedFor(urlEqualTo("/api/now/table/incident/inc-123"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "problem_id": "prb-456"
+                        }
+                        """, false, false)));
+    }
+
+    @Test
+    void findKbArticleSysIdRequestsExpectedQueryAndReturnsSysId() {
+        // given
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/kb_knowledge"))
+                .withQueryParam("sysparm_query", equalTo("number=KB0010042"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id"))
+                .willReturn(okJson("""
+                        {
+                          "result": [
+                            {
+                              "sys_id": "kb-sys-42"
+                            }
+                          ]
+                        }
+                        """)));
+
+        // when
+        Optional<String> actual = client.findKbArticleSysId("KB0010042");
+
+        // then
+        assertEquals(Optional.of("kb-sys-42"), actual);
+        wireMock.verify(getRequestedFor(urlPathEqualTo("/api/now/table/kb_knowledge"))
+                .withQueryParam("sysparm_query", equalTo("number=KB0010042"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id")));
+    }
+
+    @Test
+    void findKbArticleSysIdReturnsEmptyWhenResultIsEmptyArray() {
+        // given
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/kb_knowledge"))
+                .withQueryParam("sysparm_query", equalTo("number=KB0010042"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id"))
+                .willReturn(okJson("""
+                        {
+                          "result": []
+                        }
+                        """)));
+
+        // when
+        Optional<String> actual = client.findKbArticleSysId("KB0010042");
+
+        // then
+        assertEquals(Optional.empty(), actual);
+    }
+
+    @Test
+    void findKbArticleSysIdReturnsEmptyWhenResultIsNull() {
+        // given
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/kb_knowledge"))
+                .withQueryParam("sysparm_query", equalTo("number=KB0010042"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id"))
+                .willReturn(okJson("""
+                        {
+                          "result": null
+                        }
+                        """)));
+
+        // when
+        Optional<String> actual = client.findKbArticleSysId("KB0010042");
+
+        // then
+        assertEquals(Optional.empty(), actual);
+    }
+
+    @Test
+    void findKbArticleSysIdReturnsEmptyWhenResponseBodyIsEmpty() {
+        // given
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/kb_knowledge"))
+                .withQueryParam("sysparm_query", equalTo("number=KB0010042"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("")));
+
+        // when
+        Optional<String> actual = client.findKbArticleSysId("KB0010042");
+
+        // then
+        assertEquals(Optional.empty(), actual);
+    }
+
+    @Test
+    void findKbArticleSysIdReturnsEmptyWhenSysIdIsNull() {
+        // given
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/kb_knowledge"))
+                .withQueryParam("sysparm_query", equalTo("number=KB0010042"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id"))
+                .willReturn(okJson("""
+                        {
+                          "result": [
+                            {
+                              "sys_id": null
+                            }
+                          ]
+                        }
+                        """)));
+
+        // when
+        Optional<String> actual = client.findKbArticleSysId("KB0010042");
+
+        // then
+        assertEquals(Optional.empty(), actual);
+    }
+
+    @Test
+    void attachKnowledgePostsExpectedJsonToM2mKbTaskTable() {
+        // given
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/m2m_kb_task"))
+                .willReturn(aResponse().withStatus(201)));
+
+        // when
+        client.attachKnowledge("task-123", "kb-sys-42");
+
+        // then
+        wireMock.verify(postRequestedFor(urlEqualTo("/api/now/table/m2m_kb_task"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "kb_knowledge": "kb-sys-42",
+                          "task": "task-123"
+                        }
+                        """, false, false)));
+    }
+
+    @Test
+    void addProblemWorkNotePatchesWorkNotesFieldOnProblem() {
+        // given
+        wireMock.stubFor(patch(urlEqualTo("/api/now/table/problem/prb-456"))
+                .willReturn(ok()));
+
+        // when
+        client.addProblemWorkNote("prb-456", "Recurred on web-01 (INC0001234)");
+
+        // then
+        wireMock.verify(patchRequestedFor(urlEqualTo("/api/now/table/problem/prb-456"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "work_notes": "Recurred on web-01 (INC0001234)"
+                        }
+                        """, false, false)));
+    }
 }

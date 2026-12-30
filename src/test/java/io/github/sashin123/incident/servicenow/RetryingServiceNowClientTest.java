@@ -534,4 +534,140 @@ class RetryingServiceNowClientTest {
         assertEquals(List.of(Duration.ofSeconds(1)), delays);
         wireMock.verify(2, patchRequestedFor(urlEqualTo(url)));
     }
+
+    @Test
+    void createProblemRetriesOn429ThenReturnsCreatedProblem() {
+        // given
+        String url = "/api/now/table/problem";
+        wireMock.stubFor(post(urlEqualTo(url))
+                .inScenario("create-problem-429-then-201")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willReturn(aResponse().withStatus(429))
+                .willSetStateTo("after-429"));
+        wireMock.stubFor(post(urlEqualTo(url))
+                .inScenario("create-problem-429-then-201")
+                .whenScenarioStateIs("after-429")
+                .willReturn(aResponse()
+                        .withStatus(201)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "result": {
+                                    "sys_id": "prb-1",
+                                    "number": "PRB0001"
+                                  }
+                                }
+                                """)));
+        CreateProblemRequest request = new CreateProblemRequest("Recurring CPU high", "web-01", "Platform Ops");
+
+        // when
+        CreatedProblem actual = client.createProblem(request);
+
+        // then
+        assertEquals(new CreatedProblem("prb-1", "PRB0001"), actual);
+        assertEquals(List.of(Duration.ofSeconds(1)), delays);
+        wireMock.verify(2, postRequestedFor(urlEqualTo(url)));
+    }
+
+    @Test
+    void linkIncidentToProblemRetriesOnceOn429() {
+        // given
+        String url = "/api/now/table/incident/inc-1";
+        wireMock.stubFor(patch(urlEqualTo(url))
+                .inScenario("link-problem-429-then-200")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willReturn(aResponse().withStatus(429))
+                .willSetStateTo("after-429"));
+        wireMock.stubFor(patch(urlEqualTo(url))
+                .inScenario("link-problem-429-then-200")
+                .whenScenarioStateIs("after-429")
+                .willReturn(ok()));
+
+        // when
+        client.linkIncidentToProblem("inc-1", "prb-1");
+
+        // then
+        assertEquals(List.of(Duration.ofSeconds(1)), delays);
+        wireMock.verify(2, patchRequestedFor(urlEqualTo(url)));
+    }
+
+    @Test
+    void findKbArticleSysIdRetriesOn429ThenReturnsSysId() {
+        // given
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/kb_knowledge"))
+                .withQueryParam("sysparm_query", equalTo("number=KB0010042"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id"))
+                .inScenario("find-kb-429-then-200")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willReturn(aResponse().withStatus(429))
+                .willSetStateTo("after-429"));
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/kb_knowledge"))
+                .withQueryParam("sysparm_query", equalTo("number=KB0010042"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id"))
+                .inScenario("find-kb-429-then-200")
+                .whenScenarioStateIs("after-429")
+                .willReturn(okJson("""
+                        {
+                          "result": [
+                            {
+                              "sys_id": "kb-sys-42"
+                            }
+                          ]
+                        }
+                        """)));
+
+        // when
+        Optional<String> actual = client.findKbArticleSysId("KB0010042");
+
+        // then
+        assertEquals(Optional.of("kb-sys-42"), actual);
+        assertEquals(List.of(Duration.ofSeconds(1)), delays);
+        wireMock.verify(2, getRequestedFor(urlPathEqualTo("/api/now/table/kb_knowledge"))
+                .withQueryParam("sysparm_query", equalTo("number=KB0010042"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id")));
+    }
+
+    @Test
+    void attachKnowledgeRetriesOnceOn429() {
+        // given
+        String url = "/api/now/table/m2m_kb_task";
+        wireMock.stubFor(post(urlEqualTo(url))
+                .inScenario("attach-kb-429-then-201")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willReturn(aResponse().withStatus(429))
+                .willSetStateTo("after-429"));
+        wireMock.stubFor(post(urlEqualTo(url))
+                .inScenario("attach-kb-429-then-201")
+                .whenScenarioStateIs("after-429")
+                .willReturn(aResponse().withStatus(201)));
+
+        // when
+        client.attachKnowledge("task-1", "kb-sys-42");
+
+        // then
+        assertEquals(List.of(Duration.ofSeconds(1)), delays);
+        wireMock.verify(2, postRequestedFor(urlEqualTo(url)));
+    }
+
+    @Test
+    void addProblemWorkNoteRetriesOnceOn429() {
+        // given
+        String url = "/api/now/table/problem/prb-1";
+        wireMock.stubFor(patch(urlEqualTo(url))
+                .inScenario("work-note-429-then-200")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willReturn(aResponse().withStatus(429))
+                .willSetStateTo("after-429"));
+        wireMock.stubFor(patch(urlEqualTo(url))
+                .inScenario("work-note-429-then-200")
+                .whenScenarioStateIs("after-429")
+                .willReturn(ok()));
+
+        // when
+        client.addProblemWorkNote("prb-1", "Recurred again");
+
+        // then
+        assertEquals(List.of(Duration.ofSeconds(1)), delays);
+        wireMock.verify(2, patchRequestedFor(urlEqualTo(url)));
+    }
 }

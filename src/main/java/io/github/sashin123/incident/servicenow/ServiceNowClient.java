@@ -18,4 +18,14 @@ public interface ServiceNowClient {
 
     Optional<CreatedIncident> findByCorrelationId(String correlationId);
 
+    CreatedProblem createProblem(CreateProblemRequest request);
+
+    void linkIncidentToProblem(String incidentSysId, String problemSysId);
+
+    Optional<String> findKbArticleSysId(String kbNumber);
+
+    void attachKnowledge(String taskSysId, String kbSysId);
+
+    void addProblemWorkNote(String problemSysId, String note);
+
 }

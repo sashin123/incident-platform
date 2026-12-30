@@ -82,6 +82,42 @@ public class RetryingServiceNowClient implements ServiceNowClient {
         return executeWithRetry(() -> delegate.findByCorrelationId(correlationId));
     }
 
+    @Override
+    public CreatedProblem createProblem(CreateProblemRequest request) {
+        return executeWithRetry(() -> delegate.createProblem(request));
+    }
+
+    @Override
+    public void linkIncidentToProblem(String incidentSysId, String problemSysId) {
+        executeWithRetry(() -> {
+            delegate.linkIncidentToProblem(incidentSysId, problemSysId);
+            return null;
+
+        });
+    }
+
+    @Override
+    public Optional<String> findKbArticleSysId(String kbNumber) {
+        return executeWithRetry(() -> delegate.findKbArticleSysId(kbNumber));
+    }
+
+    @Override
+    public void attachKnowledge(String taskSysId, String kbSysId) {
+        executeWithRetry(() -> {
+            delegate.attachKnowledge(taskSysId, kbSysId);
+            return null;
+        });
+    }
+
+    @Override
+    public void addProblemWorkNote(String problemSysId, String note) {
+        executeWithRetry(() -> {
+            delegate.addProblemWorkNote(problemSysId, note);
+            return null;
+        });
+
+    }
+
     private static Duration parseRetry(HttpHeaders headers) {
         if (headers == null) {
             return null;

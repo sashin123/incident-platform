@@ -9,6 +9,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -167,5 +168,77 @@ class IncidentRecordRepositoryTest {
 
         // then
         assertEquals(List.of(unparented.getId()), found.stream().map(IncidentRecord::getId).toList());
+    }
+
+    @Test
+    void findByFingerprintAndCreatedAtGreaterThanEqualOrderByCreatedAtAscReturnsMatchingRowsInAscendingOrder() {
+        // given
+        Instant since = Instant.parse("2026-12-30T10:00:00Z");
+        IncidentRecord latest = saveWithCreatedAt("prb-order:CPU_HIGH", "corr-since-ord-1", Urgency.HIGH, since.plusSeconds(1800), false);
+        IncidentRecord earliest = saveWithCreatedAt("prb-order:CPU_HIGH", "corr-since-ord-2", Urgency.MEDIUM, since.plusSeconds(600), false);
+        IncidentRecord middle = saveWithCreatedAt("prb-order:CPU_HIGH", "corr-since-ord-3", Urgency.HIGH, since.plusSeconds(1200), true);
+        entityManager.clear();
+
+        // when
+        List<IncidentRecord> found = repository.findByFingerprintAndCreatedAtGreaterThanEqualOrderByCreatedAtAsc("prb-order:CPU_HIGH", since);
+
+        // then
+        assertEquals(List.of(earliest.getId(), middle.getId(), latest.getId()), found.stream().map(IncidentRecord::getId).toList());
+    }
+
+    @Test
+    void findByFingerprintAndCreatedAtGreaterThanEqualOrderByCreatedAtAscIncludesRowAtExactBoundary() {
+        // given
+        Instant since = Instant.parse("2026-12-30T11:00:00Z");
+        IncidentRecord atBoundary = saveWithCreatedAt("prb-boundary:DISK_FULL", "corr-since-bnd-1", Urgency.HIGH, since, true);
+        entityManager.clear();
+
+        // when
+        List<IncidentRecord> found = repository.findByFingerprintAndCreatedAtGreaterThanEqualOrderByCreatedAtAsc("prb-boundary:DISK_FULL", since);
+
+        // then
+        assertEquals(List.of(atBoundary.getId()), found.stream().map(IncidentRecord::getId).toList());
+    }
+
+    @Test
+    void findByFingerprintAndCreatedAtGreaterThanEqualOrderByCreatedAtAscExcludesOlderRowsAndDifferentFingerprint() {
+        // given
+        Instant since = Instant.parse("2026-12-30T12:00:00Z");
+        saveWithCreatedAt("prb-filter:OOM", "corr-since-flt-1", Urgency.MEDIUM, since.minusSeconds(1), false);
+        saveWithCreatedAt("prb-other:OOM", "corr-since-flt-2", Urgency.HIGH, since.plusSeconds(60), true);
+        IncidentRecord matching = saveWithCreatedAt("prb-filter:OOM", "corr-since-flt-3", Urgency.HIGH, since.plusSeconds(120), true);
+        entityManager.clear();
+
+        // when
+        List<IncidentRecord> found = repository.findByFingerprintAndCreatedAtGreaterThanEqualOrderByCreatedAtAsc("prb-filter:OOM", since);
+
+        // then
+        assertEquals(List.of(matching.getId()), found.stream().map(IncidentRecord::getId).toList());
+    }
+
+    @Test
+    void findByFingerprintAndCreatedAtGreaterThanEqualOrderByCreatedAtAscReturnsEmptyWhenNoneQualify() {
+        // given
+        Instant since = Instant.parse("2026-12-30T13:00:00Z");
+        saveWithCreatedAt("prb-empty:TIMEOUT", "corr-since-emp-1", Urgency.LOW, since.minusSeconds(60), true);
+        saveWithCreatedAt("prb-different:TIMEOUT", "corr-since-emp-2", Urgency.HIGH, since.plusSeconds(60), true);
+        entityManager.clear();
+
+        // when
+        List<IncidentRecord> found = repository.findByFingerprintAndCreatedAtGreaterThanEqualOrderByCreatedAtAsc("prb-empty:TIMEOUT", since);
+
+        // then
+        assertEquals(List.of(), found);
+    }
+
+    private IncidentRecord saveWithCreatedAt(String fingerprint, String correlationId, Urgency urgency, Instant createdAt, boolean active) {
+        IncidentRecord record = new IncidentRecord(fingerprint, correlationId, urgency);
+        record.setActive(active);
+        IncidentRecord saved = repository.saveAndFlush(record);
+        entityManager.createNativeQuery("UPDATE incident_record SET created_at = :createdAt WHERE id = :id")
+                .setParameter("createdAt", createdAt)
+                .setParameter("id", saved.getId())
+                .executeUpdate();
+        return saved;
     }
 }

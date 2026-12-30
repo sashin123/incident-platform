@@ -6,6 +6,7 @@ import io.github.sashin123.incident.routing.Urgency;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -341,6 +342,202 @@ class FakeServiceNowClientTest {
         assertEquals(Optional.empty(), actual);
     }
 
+    @Test
+    void createProblemAssignsSequentialSysIdsAndNumbersIndependentOfIncidents() {
+        // given
+        client.createIncident(requestWithUrgency(Urgency.HIGH));
+        CreateProblemRequest firstRequest = sampleProblemRequest("First recurring issue");
+        CreateProblemRequest secondRequest = sampleProblemRequest("Second recurring issue");
+
+        // when
+        CreatedProblem first = client.createProblem(firstRequest);
+        CreatedProblem second = client.createProblem(secondRequest);
+
+        // then
+        assertEquals(new CreatedProblem("fake-prb-sys-1", "PRB0000001"), first);
+        assertEquals(new CreatedProblem("fake-prb-sys-2", "PRB0000002"), second);
+    }
+
+    @Test
+    void linkIncidentToProblemStoresProblemSysIdOnIncident() {
+        // given
+        CreatedIncident incident = client.createIncident(requestWithUrgency(Urgency.HIGH));
+        CreatedProblem problem = client.createProblem(sampleProblemRequest("Recurring CPU spike"));
+
+        // when
+        client.linkIncidentToProblem(incident.sysId(), problem.sysId());
+
+        // then
+        assertEquals(problem.sysId(), client.problemSysId(incident.sysId()));
+    }
+
+    @Test
+    void linkIncidentToProblemThrowsForUnknownProblemSysId() {
+        // given
+        CreatedIncident incident = client.createIncident(requestWithUrgency(Urgency.HIGH));
+
+        // when
+        IllegalArgumentException thrown = assertThrows(
+                IllegalArgumentException.class,
+                () -> client.linkIncidentToProblem(incident.sysId(), "missing")
+        );
+
+        // then
+        assertEquals("Unknown problem sysId: missing", thrown.getMessage());
+    }
+
+    @Test
+    void linkIncidentToProblemThrowsForUnknownIncidentSysId() {
+        // given
+        CreatedProblem problem = client.createProblem(sampleProblemRequest("Recurring CPU spike"));
+
+        // when
+        IllegalArgumentException thrown = assertThrows(
+                IllegalArgumentException.class,
+                () -> client.linkIncidentToProblem("missing", problem.sysId())
+        );
+
+        // then
+        assertEquals("Unknown sysId: missing", thrown.getMessage());
+    }
+
+    @Test
+    void problemSysIdThrowsForUnknownIncidentSysId() {
+        // given
+        String unknownIncidentSysId = "missing";
+
+        // when
+        IllegalArgumentException thrown = assertThrows(
+                IllegalArgumentException.class,
+                () -> client.problemSysId(unknownIncidentSysId)
+        );
+
+        // then
+        assertEquals("Unknown sysId: missing", thrown.getMessage());
+    }
+
+    @Test
+    void findKbArticleSysIdReturnsSysIdAfterRegisterKbArticle() {
+        // given
+        client.registerKbArticle("KB0010042", "kb-sys-42");
+
+        // when
+        Optional<String> actual = client.findKbArticleSysId("KB0010042");
+
+        // then
+        assertEquals(Optional.of("kb-sys-42"), actual);
+    }
+
+    @Test
+    void findKbArticleSysIdReturnsEmptyWhenAbsent() {
+        // given
+        String unknownKbNumber = "KB9999999";
+
+        // when
+        Optional<String> actual = client.findKbArticleSysId(unknownKbNumber);
+
+        // then
+        assertEquals(Optional.empty(), actual);
+    }
+
+    @Test
+    void attachKnowledgeAppendsKbSysIdsInOrder() {
+        // given
+        String taskSysId = "fake-sys-1";
+
+        // when
+        client.attachKnowledge(taskSysId, "kb-sys-1");
+        client.attachKnowledge(taskSysId, "kb-sys-2");
+
+        // then
+        assertEquals(List.of("kb-sys-1", "kb-sys-2"), client.attachedKbIds(taskSysId));
+    }
+
+    @Test
+    void attachedKbIdsReturnsEmptyListWhenNone() {
+        // given
+        String taskSysId = "fake-sys-without-kb";
+
+        // when
+        List<String> actual = client.attachedKbIds(taskSysId);
+
+        // then
+        assertEquals(List.of(), actual);
+    }
+
+    @Test
+    void attachedKbIdsReturnsImmutableCopy() {
+        // given
+        String taskSysId = "fake-sys-1";
+        client.attachKnowledge(taskSysId, "kb-sys-1");
+        List<String> snapshot = client.attachedKbIds(taskSysId);
+
+        // when
+        client.attachKnowledge(taskSysId, "kb-sys-2");
+
+        // then
+        assertThrows(UnsupportedOperationException.class, () -> snapshot.add("kb-sys-3"));
+        assertEquals(List.of("kb-sys-1"), snapshot);
+    }
+
+    @Test
+    void addProblemWorkNoteAppendsNotesInOrder() {
+        // given
+        CreatedProblem problem = client.createProblem(sampleProblemRequest("Recurring CPU spike"));
+
+        // when
+        client.addProblemWorkNote(problem.sysId(), "First note");
+        client.addProblemWorkNote(problem.sysId(), "Second note");
+
+        // then
+        assertEquals(List.of("First note", "Second note"), client.workNotes(problem.sysId()));
+    }
+
+    @Test
+    void addProblemWorkNoteThrowsForUnknownProblemSysId() {
+        // given
+        String unknownProblemSysId = "missing";
+
+        // when
+        IllegalArgumentException thrown = assertThrows(
+                IllegalArgumentException.class,
+                () -> client.addProblemWorkNote(unknownProblemSysId, "First note")
+        );
+
+        // then
+        assertEquals("Unknown problem sysId: missing", thrown.getMessage());
+    }
+
+    @Test
+    void workNotesReturnsImmutableCopy() {
+        // given
+        CreatedProblem problem = client.createProblem(sampleProblemRequest("Recurring CPU spike"));
+        client.addProblemWorkNote(problem.sysId(), "First note");
+        List<String> snapshot = client.workNotes(problem.sysId());
+
+        // when
+        client.addProblemWorkNote(problem.sysId(), "Second note");
+
+        // then
+        assertThrows(UnsupportedOperationException.class, () -> snapshot.add("Third note"));
+        assertEquals(List.of("First note"), snapshot);
+    }
+
+    @Test
+    void workNotesThrowsForUnknownProblemSysId() {
+        // given
+        String unknownProblemSysId = "missing";
+
+        // when
+        IllegalArgumentException thrown = assertThrows(
+                IllegalArgumentException.class,
+                () -> client.workNotes(unknownProblemSysId)
+        );
+
+        // then
+        assertEquals("Unknown problem sysId: missing", thrown.getMessage());
+    }
+
     private static CreateIncidentRequest requestWithUrgency(Urgency urgency) {
         return new CreateIncidentRequest(
                 "CPU high on web-01",
@@ -351,6 +548,10 @@ class FakeServiceNowClientTest {
                 "Platform Ops",
                 "web-01:cpu_high"
         );
+    }
+
+    private static CreateProblemRequest sampleProblemRequest(String shortDescription) {
+        return new CreateProblemRequest(shortDescription, "web-01", "Platform Ops");
     }
 
     private static CreateIncidentRequest requestWithCorrelationId(String correlationId) {

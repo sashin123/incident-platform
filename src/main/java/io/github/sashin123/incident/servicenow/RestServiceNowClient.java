@@ -116,6 +116,62 @@ public class RestServiceNowClient implements ServiceNowClient{
         return Optional.of(new CreatedIncident(first.sysId(), first.number()));
     }
 
+    @Override
+    public CreatedProblem createProblem(CreateProblemRequest request) {
+        Map<String, String> body = new LinkedHashMap<>();
+        body.put("short_description", request.shortDescription());
+        body.put("cmdb_ci", request.cmdbCi());
+        body.put("assignment_group", request.assignmentGroup());
+        ServiceNowResponse<ServiceNowIncidentPayload> response = restClient.post()
+                .uri("/api/now/table/problem")
+                .body(body)
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+        if (response == null || response.result() == null){
+            throw new IllegalStateException("ServiceNow createProblem returned an empty response");
+        }
+        return new CreatedProblem(response.result().sysId(), response.result().number());
+    }
+
+    @Override
+    public void linkIncidentToProblem(String incidentSysId, String problemSysId) {
+        restClient.patch()
+                .uri("/api/now/table/incident/{sysId}", incidentSysId)
+                .body(Map.of("problem_id", problemSysId))
+                .retrieve()
+                .toBodilessEntity();
+    }
+
+    @Override
+    public Optional<String> findKbArticleSysId(String kbNumber) {
+        ServiceNowResponse<List<ServiceNowIncidentPayload>> response = restClient.get()
+                .uri("/api/now/table/kb_knowledge?sysparm_query=number={kbNumber}&sysparm_fields=sys_id", kbNumber)
+                .retrieve()
+                .body(new ParameterizedTypeReference<ServiceNowResponse<List<ServiceNowIncidentPayload>>>() {});
+        if (response == null || response.result() == null || response.result().isEmpty()){
+            return Optional.empty();
+        }
+        return Optional.ofNullable(response.result().getFirst().sysId());
+    }
+
+    @Override
+    public void attachKnowledge(String taskSysId, String kbSysId) {
+        restClient.post()
+                .uri("/api/now/table/m2m_kb_task")
+                .body(Map.of("kb_knowledge", kbSysId, "task", taskSysId))
+                .retrieve()
+                .toBodilessEntity();
+    }
+
+    @Override
+    public void addProblemWorkNote(String problemSysId, String note) {
+        restClient.patch()
+                .uri("/api/now/table/problem/{sysId}", problemSysId)
+                .body(Map.of("work_notes", note))
+                .retrieve()
+                .toBodilessEntity();
+    }
+
     private static IncidentState mapState(String snState){
         if(snState == null){
             throw new IllegalStateException("ServiceNow incident state is missing");
