@@ -2,11 +2,24 @@
 
 A Java 21 / Spring Boot 4.2 / PostgreSQL 18 service that ingests infrastructure alerts, deduplicates and groups related ones, routes them, and creates or updates ServiceNow Incidents via the Table API.
 
-> **Status:** In progress — **M0–M7 complete (268 passing tests)**. Next: M8 (final README polish, architecture diagram, and live PDI screenshots once PDIs reopen after the holidays). HTTP integration, failure handling, and all 4 broken scenarios are verified locally with WireMock and PostgreSQL 18.
+> **Status:** **M0–M8 code & docs complete (268 passing tests).** HTTP integration, failure handling, Problem/Knowledge flows, and all 4 broken scenarios are verified locally with WireMock and PostgreSQL 18. Live ServiceNow developer instance (PDI) verification and demo screenshots are pending PDI availability after the holidays.
 
-## Pipeline
+## Pipeline & architecture
 
 `alert → intake → dedupe → group → route → ServiceNow → problem → knowledge`
+
+```mermaid
+flowchart LR
+    A["Alert JSON"] --> B["POST /api/alerts<br/>(202 Accepted)"]
+    B --> DB[("PostgreSQL 18")]
+    DB --> W["PendingAlertWorker"]
+    W --> P["AlertProcessor<br/>(dedupe, group, route,<br/>problem, knowledge)"]
+    P --> R["RetryingServiceNowClient<br/>(backoff, jitter,<br/>correlation_id check)"]
+    R --> S["RestServiceNowClient<br/>(timeouts, ACL warn)"]
+    S --> SN["ServiceNow Table API"]
+```
+
+For sequence diagrams of idempotent retry/timeout recovery and the PostgreSQL ER schema, see **[docs/architecture.md](docs/architecture.md)**.
 
 | Stage | Status | Summary |
 | --- | --- | --- |
@@ -107,16 +120,25 @@ src/main/resources/db/migration/
 ├── V1__create_alert_table.sql
 ├── V2__create_incident_record_table.sql
 └── V3__create_problem_record_table.sql
+
+docs/
+├── architecture.md
+└── runbooks/
+    ├── 01-rate-limiting.md
+    ├── 02-idempotency-timeout.md
+    ├── 03-slow-business-rule.md
+    └── 04-silent-acl-field-drop.md
 ```
 
-## Roadmap & runbooks
+## Runbooks & post-holiday live PDI checks
 
+- **Architecture:** [docs/architecture.md](docs/architecture.md)
 - **Runbooks (`docs/runbooks/`):**
   - [01 — Rate limiting (`429`)](docs/runbooks/01-rate-limiting.md)
   - [02 — Idempotency on timeout](docs/runbooks/02-idempotency-timeout.md)
   - [03 — Slow business rule timeouts](docs/runbooks/03-slow-business-rule.md)
   - [04 — Silent field drop from a write ACL](docs/runbooks/04-silent-acl-field-drop.md)
-- **Live PDI checklist (post-holidays):** `reopen_count`, child auto-resolve, `correlation_id` writability, `m2m_kb_task`, silent ACL field drop, `429` / `Retry-After`.
+- **Live PDI checklist (post-holidays):** `reopen_count`, child auto-resolve, `correlation_id` writability, `m2m_kb_task`, silent ACL field drop, `429` / `Retry-After`, plus demo screenshots.
 
 ## Credits
 
