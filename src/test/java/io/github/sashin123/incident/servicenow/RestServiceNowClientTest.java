@@ -1,18 +1,25 @@
 package io.github.sashin123.incident.servicenow;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.github.sashin123.incident.dedupe.IncidentState;
 import io.github.sashin123.incident.routing.Impact;
 import io.github.sashin123.incident.routing.Urgency;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.web.client.RestClient;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
@@ -42,6 +49,8 @@ class RestServiceNowClientTest {
             .build();
 
     private RestServiceNowClient client;
+    private Logger clientLogger;
+    private ListAppender<ILoggingEvent> logAppender;
 
     @BeforeEach
     void setUp() {
@@ -49,6 +58,23 @@ class RestServiceNowClientTest {
                 .baseUrl(wireMock.baseUrl())
                 .build();
         client = new RestServiceNowClient(restClient);
+
+        clientLogger = (Logger) LoggerFactory.getLogger(RestServiceNowClient.class);
+        logAppender = new ListAppender<>();
+        logAppender.start();
+        clientLogger.addAppender(logAppender);
+    }
+
+    @AfterEach
+    void tearDown() {
+        clientLogger.detachAppender(logAppender);
+        logAppender.stop();
+    }
+
+    private List<ILoggingEvent> warnEvents() {
+        return logAppender.list.stream()
+                .filter(event -> event.getLevel() == Level.WARN)
+                .toList();
     }
 
     @Test
@@ -90,6 +116,186 @@ class RestServiceNowClientTest {
                           "correlation_id": "web-01:cpu_high"
                         }
                         """, false, false)));
+    }
+
+    @Test
+    void createIncidentDoesNotWarnWhenEchoedFieldsMatchRequest() {
+        // given
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "abc123",
+                            "number": "INC0001234",
+                            "assignment_group": "Platform Ops",
+                            "impact": "2",
+                            "urgency": "1"
+                          }
+                        }
+                        """)));
+        CreateIncidentRequest request = new CreateIncidentRequest(
+                "CPU high on web-01",
+                "CPU usage exceeded 95% for 5m",
+                "web-01",
+                Impact.MEDIUM,
+                Urgency.HIGH,
+                "Platform Ops",
+                "web-01:cpu_high"
+        );
+
+        // when
+        CreatedIncident actual = client.createIncident(request);
+
+        // then
+        assertEquals(new CreatedIncident("abc123", "INC0001234"), actual);
+        assertEquals(List.of(), warnEvents());
+    }
+
+    @Test
+    void createIncidentWarnsWhenAssignmentGroupIsSilentlyDropped() {
+        // given
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "abc123",
+                            "number": "INC0001234",
+                            "assignment_group": "",
+                            "impact": "2",
+                            "urgency": "1"
+                          }
+                        }
+                        """)));
+        CreateIncidentRequest request = new CreateIncidentRequest(
+                "CPU high on web-01",
+                "CPU usage exceeded 95% for 5m",
+                "web-01",
+                Impact.MEDIUM,
+                Urgency.HIGH,
+                "Platform Ops",
+                "web-01:cpu_high"
+        );
+
+        // when
+        CreatedIncident actual = client.createIncident(request);
+
+        // then
+        assertEquals(new CreatedIncident("abc123", "INC0001234"), actual);
+        List<ILoggingEvent> warnings = warnEvents();
+        assertEquals(1, warnings.size());
+        assertEquals(
+                "ServiceNow incident INC0001234 returned assignment_group= instead of Platform Ops (possible field-level write ACL)",
+                warnings.getFirst().getFormattedMessage()
+        );
+    }
+
+    @Test
+    void createIncidentWarnsWhenImpactIsOmitted() {
+        // given
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "abc123",
+                            "number": "INC0001234",
+                            "assignment_group": "Platform Ops",
+                            "impact": null,
+                            "urgency": "1"
+                          }
+                        }
+                        """)));
+        CreateIncidentRequest request = new CreateIncidentRequest(
+                "CPU high on web-01",
+                "CPU usage exceeded 95% for 5m",
+                "web-01",
+                Impact.HIGH,
+                Urgency.HIGH,
+                "Platform Ops",
+                "web-01:cpu_high"
+        );
+
+        // when
+        CreatedIncident actual = client.createIncident(request);
+
+        // then
+        assertEquals(new CreatedIncident("abc123", "INC0001234"), actual);
+        List<ILoggingEvent> warnings = warnEvents();
+        assertEquals(1, warnings.size());
+        assertEquals(
+                "ServiceNow incident INC0001234 returned impact=null instead of 1 (possible field-level write ACL)",
+                warnings.getFirst().getFormattedMessage()
+        );
+    }
+
+    @Test
+    void createIncidentWarnsWhenUrgencyIsOverwritten() {
+        // given
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "abc123",
+                            "number": "INC0001234",
+                            "assignment_group": "Platform Ops",
+                            "impact": "1",
+                            "urgency": "3"
+                          }
+                        }
+                        """)));
+        CreateIncidentRequest request = new CreateIncidentRequest(
+                "CPU high on web-01",
+                "CPU usage exceeded 95% for 5m",
+                "web-01",
+                Impact.HIGH,
+                Urgency.HIGH,
+                "Platform Ops",
+                "web-01:cpu_high"
+        );
+
+        // when
+        CreatedIncident actual = client.createIncident(request);
+
+        // then
+        assertEquals(new CreatedIncident("abc123", "INC0001234"), actual);
+        List<ILoggingEvent> warnings = warnEvents();
+        assertEquals(1, warnings.size());
+        assertEquals(
+                "ServiceNow incident INC0001234 returned urgency=3 instead of 1 (possible field-level write ACL)",
+                warnings.getFirst().getFormattedMessage()
+        );
+    }
+
+    @Test
+    void createIncidentDoesNotWarnWhenAssignmentGroupInRequestIsNull() {
+        // given
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "abc123",
+                            "number": "INC0001234",
+                            "assignment_group": "",
+                            "impact": "1",
+                            "urgency": "1"
+                          }
+                        }
+                        """)));
+        CreateIncidentRequest request = new CreateIncidentRequest(
+                "CPU high on web-01",
+                "CPU usage exceeded 95% for 5m",
+                "web-01",
+                Impact.HIGH,
+                Urgency.HIGH,
+                null,
+                "web-01:cpu_high"
+        );
+
+        // when
+        CreatedIncident actual = client.createIncident(request);
+
+        // then
+        assertEquals(new CreatedIncident("abc123", "INC0001234"), actual);
+        assertEquals(List.of(), warnEvents());
     }
 
     @Test

@@ -2,6 +2,8 @@ package io.github.sashin123.incident.servicenow;
 
 import io.github.sashin123.incident.dedupe.IncidentState;
 import io.github.sashin123.incident.routing.Urgency;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
@@ -24,6 +26,8 @@ public class RestServiceNowClient implements ServiceNowClient{
         this.restClient = restClient;
     }
 
+    private static final Logger log = LoggerFactory.getLogger(RestServiceNowClient.class);
+
     @Override
     public CreatedIncident createIncident(CreateIncidentRequest request) {
         Map<String, String> body = new LinkedHashMap<>();
@@ -44,6 +48,10 @@ public class RestServiceNowClient implements ServiceNowClient{
         if(response == null || response.result() == null){
             throw new IllegalStateException("ServiceNow createIncident returned an empty response");
         }
+        ServiceNowIncidentPayload result = response.result();
+        warnIfFieldDropped(result.number(), "assignment_group", body.get("assignment_group"), result.assignmentGroup());
+        warnIfFieldDropped(result.number(), "impact", body.get("impact"), result.impact());
+        warnIfFieldDropped(result.number(), "urgency", body.get("urgency"), result.urgency());
         return new CreatedIncident(response.result().sysId(), response.result().number());
     }
 
@@ -189,6 +197,12 @@ public class RestServiceNowClient implements ServiceNowClient{
             return null;
         }
         return LocalDateTime.parse(resolvedAt, RESOLVED_AT_FORMAT).toInstant(ZoneOffset.UTC);
+    }
+
+    private static void warnIfFieldDropped(String number, String field, String expected, String actual){
+        if(expected != null && !expected.equals(actual)){
+            log.warn("ServiceNow incident {} returned {}={} instead of {} (possible field-level write ACL)", number, field, actual, expected);
+        }
     }
 
 

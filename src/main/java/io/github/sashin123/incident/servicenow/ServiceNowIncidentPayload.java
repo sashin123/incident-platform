@@ -6,5 +6,8 @@ record ServiceNowIncidentPayload(
         @JsonProperty("sys_id") String sysId,
         String number,
         String state,
-        @JsonProperty("resolved_at") String resolvedAt
+        @JsonProperty("resolved_at") String resolvedAt,
+        @JsonProperty("assignment_group") String assignmentGroup,
+        String impact,
+        String urgency
 ) {}
