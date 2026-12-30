@@ -2,7 +2,7 @@
 
 A Java 21 / Spring Boot 4.2 / PostgreSQL 18 service that ingests infrastructure alerts, deduplicates and groups related ones, routes them, and creates or updates ServiceNow Incidents via the Table API.
 
-> **Status:** In progress — **M0–M5 complete (portfolio-ready line reached), M6 Pieces 1–3 done (254 passing tests)**. Next: wire Problem & Knowledge into `AlertProcessor` (M6 Piece 4). Live ServiceNow developer instance (PDI) checks are deferred until PDIs reopen after the holidays; HTTP integration and failure handling are verified locally with WireMock and PostgreSQL 18.
+> **Status:** In progress — **M0–M6 complete (263 passing tests)**. Next: M7 (4 broken scenarios + runbooks in `docs/runbooks/`). Live ServiceNow developer instance (PDI) checks are deferred until PDIs reopen after the holidays; HTTP integration and failure handling are verified locally with WireMock and PostgreSQL 18.
 
 ## Pipeline
 
@@ -16,7 +16,7 @@ A Java 21 / Spring Boot 4.2 / PostgreSQL 18 service that ingests infrastructure 
 | **ServiceNow** (`servicenow/`) | Built & tested | `ServiceNowClient`, `FakeServiceNowClient`, `RestServiceNowClient` (`POST`, `GET`, `PATCH` incl. `setParent`) verified with WireMock |
 | **Grouping** (`grouping/`) | Built & tested | `DependencyLookup`, `ConfigDependencyLookup`, `GroupingService`, plus parent-first `GROUPED` and child-first re-parenting (15-min window) in `AlertProcessor` |
 | **Resilience** (M5) | Built & tested | Connect/read timeouts (`ServiceNowRestClientFactory`), `RetryPolicy` (`429`/`5xx`, `Retry-After`, jitter), `RetryingServiceNowClient` (`correlation_id` idempotency check before retry), `PendingAlertWorker`, and `snSysId == null` recovery guards |
-| **Problem & Knowledge** (M6) | In progress | Pieces 1–3 built & tested (`ProblemService`, `KnowledgeLookup`, `ConfigKnowledgeLookup`, `V3`, `ProblemRecord`, `ProblemRecordRepository`, 5 Problem/KB methods on `ServiceNowClient` impls); next: wire into `AlertProcessor` |
+| **Problem & Knowledge** (M6) | Built & tested | Open/link Problem at 3 Incidents / 7 days (`V3`, `ProblemService`, `ProblemRecord`), attach KB articles via `m2m_kb_task` (reusing lookup), or post `"No KB article exists for {alertType}."` work note |
 | **Runbooks** (M7) | Planned | Four broken scenarios diagnosed and documented (rate limit, idempotency timeout, slow business rule, silent ACL field drop) |
 
 ## Why this project
@@ -63,7 +63,7 @@ Invalid severity returns `400 Bad Request` (`application/problem+json`) with `er
 
 ## Testing & coverage
 
-**254 passing tests:** plain JUnit 5 unit tests, WireMock HTTP & failure-handling contract tests (verbs, paths, percent-encoded `sysparm_query`, string field types, no `priority`, `404`, UTC parsing, `parent_incident`, Problem/KB endpoints incl. `m2m_kb_task` and `work_notes`, `429` + `Retry-After`, `5xx`/timeout idempotency lookup, non-retryable `400`/`401`/`403`, read timeouts), and real PostgreSQL 18 integration tests (partial unique indexes on `incident_record` and `problem_record`, `UNIQUE(correlation_id)`, `fk_incident_problem_record`, grouping/re-parenting, `PENDING` retry worker, and `snSysId == null` recovery).
+**263 passing tests:** plain JUnit 5 unit tests, WireMock HTTP & failure-handling contract tests (verbs, paths, percent-encoded `sysparm_query`, string field types, no `priority`, `404`, UTC parsing, `parent_incident`, Problem/KB endpoints incl. `m2m_kb_task` and `work_notes`, `429` + `Retry-After`, `5xx`/timeout idempotency lookup, non-retryable `400`/`401`/`403`, read timeouts), and real PostgreSQL 18 integration tests (partial unique indexes on `incident_record` and `problem_record`, `UNIQUE(correlation_id)`, `fk_incident_problem_record`, grouping/re-parenting, `PENDING` retry worker, `snSysId == null` recovery, and end-to-end Problem recurrence + KB attachment/work-note flows).
 
 | Class | Line % | Branch % |
 | --- | --- | --- |
@@ -74,17 +74,18 @@ Invalid severity returns `400 Bad Request` (`application/problem+json`) with `er
 | `AssignmentResolver` | 100% (14/14) | 100% (4/4) |
 | `FakeServiceNowClient` | 100% (65/65) | 100% (14/14) |
 | `RestServiceNowClient` | 100% (109/109) | 100% (36/36) |
-| `AlertProcessor` | 100% (79/79)* | 100% (30/30)* |
+| `AlertProcessor` | 100% (132/132) | 100% (52/52) |
+| `PendingAlertWorker` | 100% (17/17) | 100% (2/2) |
 | `ConfigDependencyLookup` | 100% (14/14) | 100% (4/4) |
 | `GroupingService` | 100% (8/8) | 100% (6/6) |
+| `ProblemService` | 100% (6/6) | 100% (2/2) |
+| `ProblemRecord` | 100% (18/18) | — |
+| `IncidentRecord` | 100% (30/30) | — |
+| `ConfigKnowledgeLookup` | 100% (4/4) | — |
 | `RetryPolicy` | 100% (13/13) | 100% (14/14) |
 | `ServiceNowRestClientFactory` | 100% (7/7) | 100% (4/4) |
 | `ServiceNowUnavailableException` | 100% (2/2) | — |
 | `RetryingServiceNowClient` | 98.6% (71/72) | 94.4% (17/18) |
-| `ProblemRecord` | 100% (18/18) | — |
-| `IncidentRecord` | 100% (30/30) | — |
-
-*\*Last JaCoCo run on `AlertProcessor` was before the M5 `snSysId == null` additions; all new tests pass.*
 
 ## Project layout
 
@@ -110,7 +111,6 @@ src/main/resources/db/migration/
 
 ## Roadmap & runbooks
 
-- **M6:** Problem records on recurrence (3 Incidents / 7 days) and KB linking (`m2m_kb_task`).
 - **M7:** Four runbooks in `docs/runbooks/`, including diagnosing a ServiceNow field-level ACL silently dropping a field on `200`/`201`.
 - **Live PDI checklist (post-holidays):** `reopen_count`, child auto-resolve, `correlation_id` writability, `m2m_kb_task`, silent ACL field drop, `429` / `Retry-After`.
 

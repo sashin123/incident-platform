@@ -8,6 +8,10 @@ import io.github.sashin123.incident.alert.AlertStatus;
 import io.github.sashin123.incident.alert.Severity;
 import io.github.sashin123.incident.grouping.ConfigDependencyLookup;
 import io.github.sashin123.incident.grouping.GroupingService;
+import io.github.sashin123.incident.knowledge.ConfigKnowledgeLookup;
+import io.github.sashin123.incident.problem.ProblemRecord;
+import io.github.sashin123.incident.problem.ProblemRecordRepository;
+import io.github.sashin123.incident.problem.ProblemService;
 import io.github.sashin123.incident.routing.AssignmentResolver;
 import io.github.sashin123.incident.routing.ConfigCriticalityLookup;
 import io.github.sashin123.incident.routing.Criticality;
@@ -83,8 +87,13 @@ class AlertProcessorIntegrationTest {
     @Autowired
     private IncidentRecordRepository incidentRecordRepository;
 
+    @Autowired
+    private ProblemRecordRepository problemRecordRepository;
+
     @PersistenceContext
     private EntityManager entityManager;
+
+    private RestServiceNowClient serviceNowClient;
 
     private AlertProcessor processor;
 
@@ -93,8 +102,12 @@ class AlertProcessorIntegrationTest {
         RestClient restClient = RestClient.builder()
                 .baseUrl(wireMock.baseUrl())
                 .build();
-        RestServiceNowClient serviceNowClient = new RestServiceNowClient(restClient);
-        processor = new AlertProcessor(
+        serviceNowClient = new RestServiceNowClient(restClient);
+        processor = buildProcessor(Map.of());
+    }
+
+    private AlertProcessor buildProcessor(Map<String, String> knowledgeMap) {
+        return new AlertProcessor(
                 alertRepository,
                 incidentRecordRepository,
                 new DedupeService(Duration.ofHours(1)),
@@ -104,8 +117,10 @@ class AlertProcessorIntegrationTest {
                 serviceNowClient,
                 Clock.fixed(NOW, ZoneOffset.UTC),
                 new ConfigDependencyLookup(Map.of(CHILD_HOST, PARENT_HOST, OTHER_CHILD_HOST, PARENT_HOST)),
-                new GroupingService(Duration.ofMinutes(15))
-        );
+                new GroupingService(Duration.ofMinutes(15)),
+                problemRecordRepository,
+                new ProblemService(3, Duration.ofDays(7)),
+                new ConfigKnowledgeLookup(knowledgeMap));
     }
 
     @Test
@@ -956,6 +971,468 @@ class AlertProcessorIntegrationTest {
         wireMock.verify(0, patchRequestedFor(anyUrl()));
     }
 
+    @Test
+    void processWhenKbArticleConfiguredAttachesKnowledgeToCreatedIncident() {
+        // given
+        AlertProcessor kbProcessor = buildProcessor(Map.of(ALERT_TYPE, "KB0012345"));
+        Alert alert = alertRepository.saveAndFlush(new Alert(HOST, ALERT_TYPE, MESSAGE, Severity.CRITICAL, NOW));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "sn-kb-inc-001",
+                            "number": "INC0011001"
+                          }
+                        }
+                        """)));
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/kb_knowledge"))
+                .withQueryParam("sysparm_query", equalTo("number=KB0012345"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id"))
+                .willReturn(okJson("""
+                        {
+                          "result": [
+                            {
+                              "sys_id": "kb-sys-001"
+                            }
+                          ]
+                        }
+                        """)));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/m2m_kb_task"))
+                .willReturn(ok()));
+
+        // when
+        AlertOutcome outcome = kbProcessor.process(alert);
+        entityManager.flush();
+        entityManager.clear();
+
+        // then
+        assertEquals(AlertOutcome.CREATED, outcome);
+        wireMock.verify(1, getRequestedFor(urlPathEqualTo("/api/now/table/kb_knowledge"))
+                .withQueryParam("sysparm_query", equalTo("number=KB0012345"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id")));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/now/table/m2m_kb_task"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "kb_knowledge": "kb-sys-001",
+                          "task": "sn-kb-inc-001"
+                        }
+                        """, false, false)));
+    }
+
+    @Test
+    void processWhenKbArticleConfiguredButMissingInServiceNowSkipsAttachment() {
+        // given
+        AlertProcessor kbProcessor = buildProcessor(Map.of(ALERT_TYPE, "KB0099999"));
+        Alert alert = alertRepository.saveAndFlush(new Alert(HOST, ALERT_TYPE, MESSAGE, Severity.CRITICAL, NOW));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "sn-kb-miss-001",
+                            "number": "INC0011002"
+                          }
+                        }
+                        """)));
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/kb_knowledge"))
+                .withQueryParam("sysparm_query", equalTo("number=KB0099999"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id"))
+                .willReturn(okJson("""
+                        {
+                          "result": []
+                        }
+                        """)));
+
+        // when
+        AlertOutcome outcome = kbProcessor.process(alert);
+        entityManager.flush();
+        entityManager.clear();
+
+        // then
+        assertEquals(AlertOutcome.CREATED, outcome);
+        wireMock.verify(1, getRequestedFor(urlPathEqualTo("/api/now/table/kb_knowledge"))
+                .withQueryParam("sysparm_query", equalTo("number=KB0099999"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id")));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/now/table/m2m_kb_task")));
+    }
+
+    @Test
+    void processWhenNoKbArticleConfiguredForAlertTypeDoesNotQueryOrAttachKb() {
+        // given
+        AlertProcessor kbProcessor = buildProcessor(Map.of("OTHER_ALERT", "KB0012345"));
+        Alert alert = alertRepository.saveAndFlush(new Alert(HOST, ALERT_TYPE, MESSAGE, Severity.MAJOR, NOW));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "sn-no-kb-001",
+                            "number": "INC0011003"
+                          }
+                        }
+                        """)));
+
+        // when
+        AlertOutcome outcome = kbProcessor.process(alert);
+        entityManager.flush();
+        entityManager.clear();
+
+        // then
+        assertEquals(AlertOutcome.CREATED, outcome);
+        wireMock.verify(0, getRequestedFor(urlPathEqualTo("/api/now/table/kb_knowledge")));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/now/table/m2m_kb_task")));
+    }
+
+    @Test
+    void processSecondIncidentWithinWindowDoesNotOpenProblem() {
+        // given
+        IncidentRecord first = saveInactiveIncident(FINGERPRINT, "sn-rec-1", "INC0012001", "corr-rec-1", Urgency.MEDIUM);
+        updateCreatedAt(first.getId(), NOW.minus(Duration.ofDays(2)));
+        Alert alert = alertRepository.saveAndFlush(new Alert(HOST, ALERT_TYPE, MESSAGE, Severity.CRITICAL, NOW));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "sn-rec-2",
+                            "number": "INC0012002"
+                          }
+                        }
+                        """)));
+
+        // when
+        AlertOutcome outcome = processor.process(alert);
+        entityManager.flush();
+        entityManager.clear();
+
+        // then
+        assertEquals(AlertOutcome.CREATED, outcome);
+        assertTrue(problemRecordRepository.findByFingerprintAndActiveTrue(FINGERPRINT).isEmpty());
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/now/table/problem")));
+        wireMock.verify(0, patchRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void processThirdIncidentWithinWindowWithKbCreatesProblemLinksAllIncidentsAndReusesKb() {
+        // given
+        AlertProcessor kbProcessor = buildProcessor(Map.of(ALERT_TYPE, "KB0012345"));
+        IncidentRecord first = saveInactiveIncident(FINGERPRINT, "sn-prb-kb-1", "INC0013001", "corr-prb-kb-1", Urgency.MEDIUM);
+        updateCreatedAt(first.getId(), NOW.minus(Duration.ofDays(3)));
+        IncidentRecord second = saveInactiveIncident(FINGERPRINT, "sn-prb-kb-2", "INC0013002", "corr-prb-kb-2", Urgency.HIGH);
+        updateCreatedAt(second.getId(), NOW.minus(Duration.ofDays(1)));
+
+        Alert alert = alertRepository.saveAndFlush(new Alert(HOST, ALERT_TYPE, MESSAGE, Severity.CRITICAL, NOW));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "sn-prb-kb-3",
+                            "number": "INC0013003"
+                          }
+                        }
+                        """)));
+        wireMock.stubFor(get(urlPathEqualTo("/api/now/table/kb_knowledge"))
+                .withQueryParam("sysparm_query", equalTo("number=KB0012345"))
+                .withQueryParam("sysparm_fields", equalTo("sys_id"))
+                .willReturn(okJson("""
+                        {
+                          "result": [
+                            {
+                              "sys_id": "kb-sys-shared"
+                            }
+                          ]
+                        }
+                        """)));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/m2m_kb_task"))
+                .willReturn(ok()));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/problem"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "sn-prb-001",
+                            "number": "PRB0001001"
+                          }
+                        }
+                        """)));
+        wireMock.stubFor(patch(urlPathEqualTo("/api/now/table/incident/sn-prb-kb-1"))
+                .willReturn(ok()));
+        wireMock.stubFor(patch(urlPathEqualTo("/api/now/table/incident/sn-prb-kb-2"))
+                .willReturn(ok()));
+        wireMock.stubFor(patch(urlPathEqualTo("/api/now/table/incident/sn-prb-kb-3"))
+                .willReturn(ok()));
+
+        // when
+        AlertOutcome outcome = kbProcessor.process(alert);
+        entityManager.flush();
+        entityManager.clear();
+
+        // then
+        assertEquals(AlertOutcome.CREATED, outcome);
+        ProblemRecord savedProblem = problemRecordRepository.findByFingerprintAndActiveTrue(FINGERPRINT).orElseThrow();
+        assertTrue(savedProblem.isActive());
+        assertEquals("sn-prb-001", savedProblem.getSnSysId());
+        assertEquals("PRB0001001", savedProblem.getSnNumber());
+        assertEquals(NOW, savedProblem.getCreatedAt());
+
+        IncidentRecord third = incidentRecordRepository.findByFingerprintAndActiveTrue(FINGERPRINT).orElseThrow();
+        assertEquals(savedProblem.getId(), incidentRecordRepository.findById(first.getId()).orElseThrow().getProblemRecordId());
+        assertEquals(savedProblem.getId(), incidentRecordRepository.findById(second.getId()).orElseThrow().getProblemRecordId());
+        assertEquals(savedProblem.getId(), third.getProblemRecordId());
+
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/now/table/problem"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "short_description": "Recurring CPU_HIGH on web-01",
+                          "cmdb_ci": "web-01",
+                          "assignment_group": "Platform Ops"
+                        }
+                        """, false, false)));
+        wireMock.verify(1, patchRequestedFor(urlEqualTo("/api/now/table/incident/sn-prb-kb-1"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "problem_id": "sn-prb-001"
+                        }
+                        """, false, false)));
+        wireMock.verify(1, patchRequestedFor(urlEqualTo("/api/now/table/incident/sn-prb-kb-2"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "problem_id": "sn-prb-001"
+                        }
+                        """, false, false)));
+        wireMock.verify(1, patchRequestedFor(urlEqualTo("/api/now/table/incident/sn-prb-kb-3"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "problem_id": "sn-prb-001"
+                        }
+                        """, false, false)));
+        wireMock.verify(1, getRequestedFor(urlPathEqualTo("/api/now/table/kb_knowledge")));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/now/table/m2m_kb_task"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "kb_knowledge": "kb-sys-shared",
+                          "task": "sn-prb-kb-3"
+                        }
+                        """, false, false)));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/now/table/m2m_kb_task"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "kb_knowledge": "kb-sys-shared",
+                          "task": "sn-prb-001"
+                        }
+                        """, false, false)));
+        wireMock.verify(0, patchRequestedFor(urlEqualTo("/api/now/table/problem/sn-prb-001")));
+    }
+
+    @Test
+    void processThirdIncidentWithinWindowWithoutKbCreatesProblemLinksAllAndAddsWorkNote() {
+        // given
+        IncidentRecord first = saveInactiveIncident(FINGERPRINT, "sn-prb-nokb-1", "INC0014001", "corr-prb-nokb-1", Urgency.LOW);
+        updateCreatedAt(first.getId(), NOW.minus(Duration.ofDays(4)));
+        IncidentRecord second = saveInactiveIncident(FINGERPRINT, "sn-prb-nokb-2", "INC0014002", "corr-prb-nokb-2", Urgency.MEDIUM);
+        updateCreatedAt(second.getId(), NOW.minus(Duration.ofDays(2)));
+
+        Alert alert = alertRepository.saveAndFlush(new Alert(HOST, ALERT_TYPE, MESSAGE, Severity.CRITICAL, NOW));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "sn-prb-nokb-3",
+                            "number": "INC0014003"
+                          }
+                        }
+                        """)));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/problem"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "sn-prb-002",
+                            "number": "PRB0001002"
+                          }
+                        }
+                        """)));
+        wireMock.stubFor(patch(urlPathEqualTo("/api/now/table/incident/sn-prb-nokb-1"))
+                .willReturn(ok()));
+        wireMock.stubFor(patch(urlPathEqualTo("/api/now/table/incident/sn-prb-nokb-2"))
+                .willReturn(ok()));
+        wireMock.stubFor(patch(urlPathEqualTo("/api/now/table/incident/sn-prb-nokb-3"))
+                .willReturn(ok()));
+        wireMock.stubFor(patch(urlEqualTo("/api/now/table/problem/sn-prb-002"))
+                .willReturn(ok()));
+
+        // when
+        AlertOutcome outcome = processor.process(alert);
+        entityManager.flush();
+        entityManager.clear();
+
+        // then
+        assertEquals(AlertOutcome.CREATED, outcome);
+        ProblemRecord savedProblem = problemRecordRepository.findByFingerprintAndActiveTrue(FINGERPRINT).orElseThrow();
+        assertTrue(savedProblem.isActive());
+        assertEquals("sn-prb-002", savedProblem.getSnSysId());
+        assertEquals("PRB0001002", savedProblem.getSnNumber());
+
+        IncidentRecord third = incidentRecordRepository.findByFingerprintAndActiveTrue(FINGERPRINT).orElseThrow();
+        assertEquals(savedProblem.getId(), incidentRecordRepository.findById(first.getId()).orElseThrow().getProblemRecordId());
+        assertEquals(savedProblem.getId(), incidentRecordRepository.findById(second.getId()).orElseThrow().getProblemRecordId());
+        assertEquals(savedProblem.getId(), third.getProblemRecordId());
+
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/now/table/problem")));
+        wireMock.verify(1, patchRequestedFor(urlEqualTo("/api/now/table/incident/sn-prb-nokb-1")));
+        wireMock.verify(1, patchRequestedFor(urlEqualTo("/api/now/table/incident/sn-prb-nokb-2")));
+        wireMock.verify(1, patchRequestedFor(urlEqualTo("/api/now/table/incident/sn-prb-nokb-3")));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/now/table/m2m_kb_task")));
+        wireMock.verify(1, patchRequestedFor(urlEqualTo("/api/now/table/problem/sn-prb-002"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "work_notes": "No KB article exists for CPU_HIGH."
+                        }
+                        """, false, false)));
+    }
+
+    @Test
+    void processFourthIncidentWhenOpenProblemExistsLinksOnlyNewIncidentWithoutCreatingNewProblem() {
+        // given
+        ProblemRecord existingProblem = new ProblemRecord(FINGERPRINT, NOW.minus(Duration.ofDays(1)));
+        existingProblem.setSnSysId("sn-existing-prb-001");
+        existingProblem.setSnNumber("PRB0000900");
+        existingProblem = problemRecordRepository.saveAndFlush(existingProblem);
+
+        IncidentRecord first = saveInactiveIncident(FINGERPRINT, "sn-prev-1", "INC0015001", "corr-prev-1", Urgency.LOW, existingProblem.getId());
+        updateCreatedAt(first.getId(), NOW.minus(Duration.ofDays(5)));
+        IncidentRecord second = saveInactiveIncident(FINGERPRINT, "sn-prev-2", "INC0015002", "corr-prev-2", Urgency.MEDIUM, existingProblem.getId());
+        updateCreatedAt(second.getId(), NOW.minus(Duration.ofDays(3)));
+        IncidentRecord third = saveInactiveIncident(FINGERPRINT, "sn-prev-3", "INC0015003", "corr-prev-3", Urgency.HIGH, existingProblem.getId());
+        updateCreatedAt(third.getId(), NOW.minus(Duration.ofDays(1)));
+
+        Alert alert = alertRepository.saveAndFlush(new Alert(HOST, ALERT_TYPE, MESSAGE, Severity.CRITICAL, NOW));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "sn-fourth-inc",
+                            "number": "INC0015004"
+                          }
+                        }
+                        """)));
+        wireMock.stubFor(patch(urlEqualTo("/api/now/table/incident/sn-fourth-inc"))
+                .willReturn(ok()));
+
+        // when
+        AlertOutcome outcome = processor.process(alert);
+        entityManager.flush();
+        entityManager.clear();
+
+        // then
+        assertEquals(AlertOutcome.CREATED, outcome);
+        IncidentRecord fourth = incidentRecordRepository.findByFingerprintAndActiveTrue(FINGERPRINT).orElseThrow();
+        assertEquals(existingProblem.getId(), fourth.getProblemRecordId());
+        assertEquals(existingProblem.getId(), incidentRecordRepository.findById(first.getId()).orElseThrow().getProblemRecordId());
+        assertEquals(existingProblem.getId(), incidentRecordRepository.findById(second.getId()).orElseThrow().getProblemRecordId());
+        assertEquals(existingProblem.getId(), incidentRecordRepository.findById(third.getId()).orElseThrow().getProblemRecordId());
+
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/now/table/problem")));
+        wireMock.verify(0, patchRequestedFor(urlEqualTo("/api/now/table/incident/sn-prev-1")));
+        wireMock.verify(0, patchRequestedFor(urlEqualTo("/api/now/table/incident/sn-prev-2")));
+        wireMock.verify(0, patchRequestedFor(urlEqualTo("/api/now/table/incident/sn-prev-3")));
+        wireMock.verify(1, patchRequestedFor(urlEqualTo("/api/now/table/incident/sn-fourth-inc"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "problem_id": "sn-existing-prb-001"
+                        }
+                        """, false, false)));
+        wireMock.verify(0, patchRequestedFor(urlEqualTo("/api/now/table/problem/sn-existing-prb-001")));
+    }
+
+    @Test
+    void processWhenTwoPreviousIncidentsAreOutsideSevenDayWindowDoesNotOpenProblem() {
+        // given
+        IncidentRecord oldOne = saveInactiveIncident(FINGERPRINT, "sn-old-win-1", "INC0016001", "corr-old-win-1", Urgency.MEDIUM);
+        updateCreatedAt(oldOne.getId(), NOW.minus(Duration.ofDays(8)));
+        IncidentRecord oldTwo = saveInactiveIncident(FINGERPRINT, "sn-old-win-2", "INC0016002", "corr-old-win-2", Urgency.HIGH);
+        updateCreatedAt(oldTwo.getId(), NOW.minus(Duration.ofDays(7).plusSeconds(1)));
+
+        Alert alert = alertRepository.saveAndFlush(new Alert(HOST, ALERT_TYPE, MESSAGE, Severity.CRITICAL, NOW));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "sn-new-win-3",
+                            "number": "INC0016003"
+                          }
+                        }
+                        """)));
+
+        // when
+        AlertOutcome outcome = processor.process(alert);
+        entityManager.flush();
+        entityManager.clear();
+
+        // then
+        assertEquals(AlertOutcome.CREATED, outcome);
+        assertTrue(problemRecordRepository.findByFingerprintAndActiveTrue(FINGERPRINT).isEmpty());
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/now/table/problem")));
+        wireMock.verify(0, patchRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void processThirdIncidentSkipsLinkingQualifyingRecordWithNullSysId() {
+        // given
+        IncidentRecord valid = saveInactiveIncident(FINGERPRINT, "sn-link-valid-1", "INC0017001", "corr-link-valid-1", Urgency.MEDIUM);
+        updateCreatedAt(valid.getId(), NOW.minus(Duration.ofDays(2)));
+        IncidentRecord nullSysId = saveInactiveIncident(FINGERPRINT, null, null, "corr-link-null-2", Urgency.LOW);
+        updateCreatedAt(nullSysId.getId(), NOW.minus(Duration.ofDays(1)));
+
+        Alert alert = alertRepository.saveAndFlush(new Alert(HOST, ALERT_TYPE, MESSAGE, Severity.CRITICAL, NOW));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/incident"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "sn-link-valid-3",
+                            "number": "INC0017003"
+                          }
+                        }
+                        """)));
+        wireMock.stubFor(post(urlEqualTo("/api/now/table/problem"))
+                .willReturn(okJson("""
+                        {
+                          "result": {
+                            "sys_id": "sn-prb-003",
+                            "number": "PRB0001003"
+                          }
+                        }
+                        """)));
+        wireMock.stubFor(patch(urlEqualTo("/api/now/table/incident/sn-link-valid-1"))
+                .willReturn(ok()));
+        wireMock.stubFor(patch(urlEqualTo("/api/now/table/incident/sn-link-valid-3"))
+                .willReturn(ok()));
+        wireMock.stubFor(patch(urlEqualTo("/api/now/table/problem/sn-prb-003"))
+                .willReturn(ok()));
+
+        // when
+        AlertOutcome outcome = processor.process(alert);
+        entityManager.flush();
+        entityManager.clear();
+
+        // then
+        assertEquals(AlertOutcome.CREATED, outcome);
+        ProblemRecord savedProblem = problemRecordRepository.findByFingerprintAndActiveTrue(FINGERPRINT).orElseThrow();
+        IncidentRecord third = incidentRecordRepository.findByFingerprintAndActiveTrue(FINGERPRINT).orElseThrow();
+        assertEquals(savedProblem.getId(), incidentRecordRepository.findById(valid.getId()).orElseThrow().getProblemRecordId());
+        assertNull(incidentRecordRepository.findById(nullSysId.getId()).orElseThrow().getProblemRecordId());
+        assertEquals(savedProblem.getId(), third.getProblemRecordId());
+
+        wireMock.verify(0, patchRequestedFor(urlEqualTo("/api/now/table/incident/null")));
+        wireMock.verify(1, patchRequestedFor(urlEqualTo("/api/now/table/incident/sn-link-valid-1"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "problem_id": "sn-prb-003"
+                        }
+                        """, false, false)));
+        wireMock.verify(1, patchRequestedFor(urlEqualTo("/api/now/table/incident/sn-link-valid-3"))
+                .withRequestBody(equalToJson("""
+                        {
+                          "problem_id": "sn-prb-003"
+                        }
+                        """, false, false)));
+    }
+
     private IncidentRecord saveActiveIncident(String sysId, String number, String correlationId, Urgency urgency) {
         return saveActiveIncident(FINGERPRINT, sysId, number, correlationId, urgency);
     }
@@ -964,6 +1441,19 @@ class AlertProcessorIntegrationTest {
         IncidentRecord record = new IncidentRecord(fingerprint, correlationId, urgency);
         record.setSnSysId(sysId);
         record.setSnNumber(number);
+        return incidentRecordRepository.saveAndFlush(record);
+    }
+
+    private IncidentRecord saveInactiveIncident(String fingerprint, String sysId, String number, String correlationId, Urgency urgency) {
+        return saveInactiveIncident(fingerprint, sysId, number, correlationId, urgency, null);
+    }
+
+    private IncidentRecord saveInactiveIncident(String fingerprint, String sysId, String number, String correlationId, Urgency urgency, Long problemRecordId) {
+        IncidentRecord record = new IncidentRecord(fingerprint, correlationId, urgency);
+        record.setActive(false);
+        record.setSnSysId(sysId);
+        record.setSnNumber(number);
+        record.setProblemRecordId(problemRecordId);
         return incidentRecordRepository.saveAndFlush(record);
     }
 

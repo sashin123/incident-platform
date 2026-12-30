@@ -6,12 +6,12 @@ import io.github.sashin123.incident.alert.AlertRepository;
 import io.github.sashin123.incident.alert.AlertStatus;
 import io.github.sashin123.incident.grouping.DependencyLookup;
 import io.github.sashin123.incident.grouping.GroupingService;
+import io.github.sashin123.incident.knowledge.KnowledgeLookup;
+import io.github.sashin123.incident.problem.ProblemRecord;
+import io.github.sashin123.incident.problem.ProblemRecordRepository;
+import io.github.sashin123.incident.problem.ProblemService;
 import io.github.sashin123.incident.routing.*;
-import io.github.sashin123.incident.servicenow.CreateIncidentRequest;
-import io.github.sashin123.incident.servicenow.CreatedIncident;
-import io.github.sashin123.incident.servicenow.IncidentStatus;
-import io.github.sashin123.incident.servicenow.ServiceNowClient;
-
+import io.github.sashin123.incident.servicenow.*;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -32,7 +32,11 @@ public class AlertProcessor {
     private final DependencyLookup dependencyLookup;
     private final GroupingService groupingService;
 
-    public AlertProcessor(AlertRepository alertRepository, IncidentRecordRepository incidentRecordRepository, DedupeService dedupeService, CriticalityLookup criticalityLookup, ImpactUrgencyMapper impactUrgencyMapper, AssignmentResolver assignmentResolver, ServiceNowClient serviceNowClient, Clock clock, DependencyLookup dependencyLookup, GroupingService groupingService) {
+    private final ProblemRecordRepository problemRecordRepository;
+    private final ProblemService problemService;
+    private final KnowledgeLookup knowledgeLookup;
+
+    public AlertProcessor(AlertRepository alertRepository, IncidentRecordRepository incidentRecordRepository, DedupeService dedupeService, CriticalityLookup criticalityLookup, ImpactUrgencyMapper impactUrgencyMapper, AssignmentResolver assignmentResolver, ServiceNowClient serviceNowClient, Clock clock, DependencyLookup dependencyLookup, GroupingService groupingService, ProblemRecordRepository problemRecordRepository, ProblemService problemService, KnowledgeLookup knowledgeLookup) {
         this.alertRepository = alertRepository;
         this.incidentRecordRepository = incidentRecordRepository;
         this.dedupeService = dedupeService;
@@ -43,6 +47,9 @@ public class AlertProcessor {
         this.clock = clock;
         this.dependencyLookup = dependencyLookup;
         this.groupingService = groupingService;
+        this.problemRecordRepository = problemRecordRepository;
+        this.problemService = problemService;
+        this.knowledgeLookup = knowledgeLookup;
     }
 
     public AlertOutcome process(Alert alert) {
@@ -106,6 +113,9 @@ public class AlertProcessor {
 
             reparentRecentChildren(alert.getHost(), record, now);
 
+
+            Optional<String> kbSysIdOpt = attachKnowledgeIfConfigured(alert.getAlertType(), created.sysId());
+            checkProblemRecurrence(alert, assignmentGroup, kbSysIdOpt, now);
             return markProcessed(alert, AlertOutcome.CREATED, record.getId());
 
 
@@ -167,6 +177,60 @@ public class AlertProcessor {
                     incidentRecordRepository.save(child);
                 }
 
+            }
+        }
+    }
+
+    private Optional<String> attachKnowledgeIfConfigured(String alertType, String taskSysId){
+        Optional<String> kbNumberOpt = knowledgeLookup.findArticleNumber(alertType);
+        if(kbNumberOpt.isEmpty()){
+            return Optional.empty();
+        }
+        Optional<String> kbSysIdOpt = serviceNowClient.findKbArticleSysId(kbNumberOpt.get());
+        if(kbSysIdOpt.isEmpty()){
+            return Optional.empty();
+        }
+        serviceNowClient.attachKnowledge(taskSysId, kbSysIdOpt.get());
+        return kbSysIdOpt;
+    }
+
+    private void checkProblemRecurrence(Alert alert, String assignmentGroup, Optional<String> kbSysIdOpt, Instant now){
+        Instant since = problemService.windowStart(now);
+        List<IncidentRecord> recent = incidentRecordRepository.findByFingerprintAndCreatedAtGreaterThanEqualOrderByCreatedAtAsc(alert.getFingerprint(), since);
+        if(!problemService.shouldOpenProblem(recent.size())){
+            return;
+        }
+        Optional<ProblemRecord> openProblemOpt = problemRecordRepository.findByFingerprintAndActiveTrue(alert.getFingerprint());
+        if(openProblemOpt.isPresent()){
+            linkUnlinkedIncidents(recent, openProblemOpt.get());
+            return;
+        }
+        CreatedProblem createdProblem = serviceNowClient.createProblem(new CreateProblemRequest(
+                "Recurring " + alert.getAlertType() + " on " + alert.getHost(), alert.getHost(), assignmentGroup
+        ));
+        ProblemRecord problem = new ProblemRecord(alert.getFingerprint(), now);
+        problem.setSnSysId(createdProblem.sysId());
+        problem.setSnNumber(createdProblem.number());
+        problem = problemRecordRepository.saveAndFlush(problem);
+
+        linkUnlinkedIncidents(recent, problem);
+
+        if(kbSysIdOpt.isPresent()){
+            serviceNowClient.attachKnowledge(problem.getSnSysId(), kbSysIdOpt.get());
+        }else {
+            serviceNowClient.addProblemWorkNote(
+                    problem.getSnSysId(),
+                    "No KB article exists for " + alert.getAlertType() + "."
+            );
+        }
+    }
+
+    private void linkUnlinkedIncidents(List<IncidentRecord> incidents, ProblemRecord problem){
+        for(IncidentRecord inc : incidents){
+            if(inc.getSnSysId() != null && inc.getProblemRecordId() == null){
+                serviceNowClient.linkIncidentToProblem(inc.getSnSysId(), problem.getSnSysId());
+                inc.setProblemRecordId(problem.getId());
+                incidentRecordRepository.save(inc);
             }
         }
     }

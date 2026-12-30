@@ -9,6 +9,9 @@ import io.github.sashin123.incident.alert.AlertStatus;
 import io.github.sashin123.incident.alert.Severity;
 import io.github.sashin123.incident.grouping.ConfigDependencyLookup;
 import io.github.sashin123.incident.grouping.GroupingService;
+import io.github.sashin123.incident.knowledge.ConfigKnowledgeLookup;
+import io.github.sashin123.incident.problem.ProblemRecordRepository;
+import io.github.sashin123.incident.problem.ProblemService;
 import io.github.sashin123.incident.routing.AssignmentResolver;
 import io.github.sashin123.incident.routing.ConfigCriticalityLookup;
 import io.github.sashin123.incident.routing.Criticality;
@@ -67,6 +70,9 @@ class PendingAlertWorkerIntegrationTest {
     @Autowired
     private IncidentRecordRepository incidentRecordRepository;
 
+    @Autowired
+    private ProblemRecordRepository problemRecordRepository;
+
     @PersistenceContext
     private EntityManager entityManager;
 
@@ -98,8 +104,10 @@ class PendingAlertWorkerIntegrationTest {
                 retryingClient,
                 Clock.fixed(NOW, ZoneOffset.UTC),
                 new ConfigDependencyLookup(Map.of()),
-                new GroupingService(Duration.ofMinutes(15))
-        );
+                new GroupingService(Duration.ofMinutes(15)),
+                problemRecordRepository,
+                new ProblemService(3, Duration.ofDays(7)),
+                new ConfigKnowledgeLookup(Map.of()));
         worker = new PendingAlertWorker(alertRepository, processor);
     }
 
